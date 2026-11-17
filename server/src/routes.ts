@@ -22,7 +22,7 @@ const preferenceSchema = z.object({ language: z.enum(['es','en','fr']).optional(
 const isValidTimezone=(value:string)=>{try{new Intl.DateTimeFormat('en-US',{timeZone:value});return true;}catch{return false;}};
 const companySchema = z.object({ companyName: z.string().trim().min(2).max(160), currency: z.enum(['DOP','USD','EUR']), locale: z.enum(['es','en','fr']), timezone: z.string().min(1).max(80).refine(isValidTimezone,'Zona horaria inválida'), graceDaysDefault: z.coerce.number().int().min(0).max(365) });
 const userSchema = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(190), password: z.string().min(12).max(200), role: z.enum(['admin','supervisor','collector']), language: z.enum(['es','en','fr']).default('es') });
-const loanSchema = z.object({ clientId: z.coerce.number().int().positive(), product: z.enum(['traditional','periodic_interest','fixed_periodic_interest']), principal: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/), monthlyRate: z.string().regex(/^\d{1,3}(?:\.\d{1,5})?$/), installmentCount: z.coerce.number().int().min(1).max(120).optional(), frequency: z.enum(['day','week','fortnight','month']).optional(), firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), graceDays: z.coerce.number().int().min(0).max(365), notes: z.string().trim().max(1000).optional() });
+const loanSchema = z.object({ clientId: z.coerce.number().int().positive(), product: z.enum(['traditional','periodic_interest','fixed_periodic_interest']), principal: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/), monthlyRate: z.string().regex(/^\d{1,3}(?:\.\d{1,5})?$/), installmentCount: z.coerce.number().int().min(1).max(120).optional(), frequency: z.enum(['day','week','fortnight','month']).optional(), firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), graceDays: z.coerce.number().int().min(0).max(365), notes: z.string().trim().max(1000).optional(), disbursementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
 const paymentPreviewSchema=z.object({mode:z.enum(['amount','installments','payoff']),amount:z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/).optional(),installmentCount:z.coerce.number().int().min(1).max(120).optional(),currentCycleInterestOption:z.enum(['exact_days','fifteen_days','full_month']).optional()}).superRefine((value,context)=>{if(value.mode==='amount'&&!value.amount)context.addIssue({code:'custom',path:['amount'],message:'Amount is required'});if(value.mode==='installments'&&!value.installmentCount)context.addIssue({code:'custom',path:['installmentCount'],message:'Installment count is required'});});
 const paymentSchema=paymentPreviewSchema.extend({paymentMethod:z.enum(['cash','bank_transfer','card','check','other']),reference:z.string().trim().max(120).optional(),notes:z.string().trim().max(500).optional()});
 const adjustmentSchema=z.object({reason:z.string().trim().min(5).max(500)});
@@ -341,9 +341,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const [settingsRows] = await connection.query('SELECT currency,timezone FROM company_settings WHERE id=1 FOR UPDATE');
       const settings = (settingsRows as Array<{currency:string;timezone:string}>)[0];
       if (!settings) throw new Error('Primero configura la empresa.');
-      if (data.firstDueDate <= businessDate(settings.timezone)) {
+      const today = businessDate(settings.timezone);
+      if (data.firstDueDate <= today) {
         await connection.rollback();
         return reply.code(400).send({ error: 'La primera fecha de vencimiento debe ser posterior a hoy.' });
+      }
+      if (data.disbursementDate) {
+        if (!isCalendarDate(data.disbursementDate)) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso no es válida.' }); }
+        if (data.disbursementDate > today) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso no puede ser futura.' }); }
+        if (data.disbursementDate >= data.firstDueDate) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso debe ser anterior al primer vencimiento.' }); }
       }
       const [cashRows] = await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");
       const available = toCents(String((cashRows as Array<{available:string}>)[0].available));
@@ -359,17 +365,17 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const rate = Number(data.monthlyRate).toFixed(5);
       const [loanResult] = await connection.execute("INSERT INTO loans (client_id,product,principal,principal_outstanding,interest_rate,interest_period,installment_count,installment_frequency,due_day,grace_days,late_interest_rate,notes,status,first_due_date,currency,approved_by,created_by) VALUES (?,?,?,?,?,'month',?,?,?,?,?,?,'active',?,?,?,?)", [data.clientId,data.product,centsToAmount(principalCents),centsToAmount(principalCents),rate,data.product==='traditional'?data.installmentCount!:null,data.product==='traditional'?frequency:null,Number(data.firstDueDate.slice(8,10)),data.graceDays,rate,data.notes||null,data.firstDueDate,settings.currency,request.user!.id,request.user!.id]);
       const loanId = String((loanResult as ResultSetHeader).insertId);
-      const today = businessDate(settings.timezone);
       if (data.product === 'traditional') {
         const count = data.installmentCount!;
         const schedule=buildTraditionalSchedule(principalCents,rateUnits,count,frequency,data.firstDueDate,today);
         for (const installment of schedule) await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,?,?,?,'scheduled')", [loanId,installment.number,installment.periodStart,installment.dueDate,installment.principal,installment.interest,installment.interest]);
       } else {
         const monthlyInterest = calculateMonthlyInterest(principalCents,rateUnits);
-        await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,0,?,0,'open')", [loanId,1,today,data.firstDueDate,centsToAmount(monthlyInterest)]);
+        const periodStart = data.disbursementDate ?? today;
+        await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,0,?,0,'open')", [loanId,1,periodStart,data.firstDueDate,centsToAmount(monthlyInterest)]);
       }
       await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('loan_disbursement','out',?,?,'loan',?,?,NOW(),?)", [centsToAmount(principalCents),centsToAmount(principalCents),loanId,`Préstamo #${loanId} otorgado`,request.user!.id]);
-      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)', [request.user!.id,'loan.create','loan',loanId,request.id,JSON.stringify({ clientId:data.clientId,product:data.product,principal:data.principal,monthlyRate:data.monthlyRate,installmentCount:data.installmentCount??null,frequency,firstDueDate:data.firstDueDate,graceDays:data.graceDays,notes:data.notes??'' })]);
+      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)', [request.user!.id,'loan.create','loan',loanId,request.id,JSON.stringify({ clientId:data.clientId,product:data.product,principal:data.principal,monthlyRate:data.monthlyRate,installmentCount:data.installmentCount??null,frequency,firstDueDate:data.firstDueDate,disbursementDate:data.disbursementDate??null,graceDays:data.graceDays,notes:data.notes??'' })]);
       await connection.commit();
       return reply.code(201).send({ id:loanId,status:'active',product:data.product,principal:data.principal,currency:settings.currency,installments:data.product==='traditional'?data.installmentCount:1 });
     } catch (error) { await connection.rollback(); if ((error as {code?:string}).code==='ER_DUP_ENTRY') return reply.code(409).send({error:'No se pudo guardar el préstamo por una condición duplicada.'}); throw error; }
