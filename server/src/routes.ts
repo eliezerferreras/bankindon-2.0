@@ -674,7 +674,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/dashboard', { preHandler: authenticate }, async () => {
     const [[cashRows], [loanRows], [incomeRows], [expenseRows]] = await Promise.all([
       pool.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS cashAvailable, COALESCE(SUM(CASE WHEN direction='in' AND movement_type='capital_injection' THEN amount ELSE 0 END),0) AS contributedCapital FROM cash_movements"),
-      pool.query("SELECT COUNT(*) AS activeLoans, COALESCE(SUM(principal_outstanding),0) AS principalOutstanding, COALESCE(SUM(CASE WHEN status='paused' THEN 1 ELSE 0 END),0) AS pausedLoans FROM loans WHERE status IN ('active','paused')"),
+      pool.query("SELECT COUNT(*) AS activeLoans, COALESCE(SUM(principal_outstanding),0) AS principalOutstanding, COALESCE(SUM(CASE WHEN status='paused' THEN 1 ELSE 0 END),0) AS pausedLoans, COALESCE(AVG(interest_rate),0) AS averageInterestRate, COALESCE(SUM(principal_outstanding * interest_rate) / NULLIF(SUM(principal_outstanding),0),0) AS weightedInterestRate FROM loans WHERE status IN ('active','paused')"),
       pool.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN current_interest_component + late_interest_component + penalty_component ELSE -(current_interest_component + late_interest_component + penalty_component) END),0) AS collected FROM cash_movements WHERE movement_type IN ('payment_received','payment_reversal')"),
       pool.query('SELECT COALESCE(SUM(amount),0) AS expenses FROM expenses'),
     ]);
@@ -688,7 +688,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const clients = (clientRows as Array<Record<string,string>>)[0];
     const [settingsRows] = await pool.query('SELECT currency FROM company_settings WHERE id=1');
     const currency = (settingsRows as Array<{currency:string}>)[0]?.currency ?? 'DOP';
-    return { currency, metrics: { cashAvailable: Number(cash.cashAvailable), contributedCapital: Number(cash.contributedCapital), activeLoans: Number(loans.activeLoans), principalOutstanding: Number(loans.principalOutstanding), collectedIncome: Number(income.collected), accruedPending: Number(accrual.pendingAccrued), expenses: Number(expense.expenses), netProfitCollected: Number(income.collected) - Number(expense.expenses), activeClients: Number(clients.activeClients), pausedLoans: Number(loans.pausedLoans) } };
+    return { currency, metrics: { cashAvailable: Number(cash.cashAvailable), contributedCapital: Number(cash.contributedCapital), activeLoans: Number(loans.activeLoans), principalOutstanding: Number(loans.principalOutstanding), collectedIncome: Number(income.collected), accruedPending: Number(accrual.pendingAccrued), expenses: Number(expense.expenses), netProfitCollected: Number(income.collected) - Number(expense.expenses), activeClients: Number(clients.activeClients), pausedLoans: Number(loans.pausedLoans), averageInterestRate: Number(loans.averageInterestRate), weightedInterestRate: Number(loans.weightedInterestRate) } };
   });
 
   app.get('/api/clients', { preHandler: authenticate }, async (request) => {
