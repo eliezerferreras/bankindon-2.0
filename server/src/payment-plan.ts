@@ -1,6 +1,6 @@
 import { calculateDailyAccrual, centsToAmount, dayDifference, toCents } from './finance.js';
 
-export type PaymentMode = 'amount' | 'installments' | 'payoff';
+export type PaymentMode = 'amount' | 'installments' | 'payoff' | 'capital';
 export type PaymentComponent = 'penalty' | 'late_interest' | 'current_interest' | 'principal';
 export type CurrentCycleInterestOption = 'exact_days' | 'fifteen_days' | 'full_month';
 
@@ -209,9 +209,15 @@ export function planPayment(
   amount?: string,
   installmentCount?: number,
   principalOutstanding?: string,
+  today?: string,
 ): PaymentPlan {
   const eligible = rows.filter((row) => !['paid', 'waived'].includes(row.status));
-  const scoped = mode === 'installments' ? eligible.slice(0, installmentCount ?? 0) : eligible;
+  const scoped =
+    mode === 'installments'
+      ? eligible.slice(0, installmentCount ?? 0)
+      : mode === 'capital'
+      ? eligible.filter((row) => (today ? row.dueDate <= today : row.status !== 'open'))
+      : eligible;
   const balances = scoped.map((row) => ({
     row,
     penalty: toCents(row.penaltyAccrued) - toCents(row.penaltyPaid),
@@ -230,7 +236,9 @@ export function planPayment(
       ? toCents(principalOutstanding) - scheduledPrincipal
       : 0n;
   const total = receivable + extraPrincipal;
-  let remaining = mode === 'amount' ? toCents(amount ?? '0') : total;
+  const hasExplicitAmount = mode === 'amount' || mode === 'capital';
+  const requestedAmount = hasExplicitAmount ? toCents(amount ?? '0') : total;
+  let remaining = requestedAmount;
   if (remaining <= 0n) throw new Error('No hay saldo pendiente para pagar.');
   if (remaining > total) throw new Error(`El pago supera el saldo seleccionado de ${centsToAmount(total)}.`);
   const allocations: Allocation[] = [];
@@ -263,9 +271,9 @@ export function planPayment(
     if (remaining <= 0n) break;
   }
   return {
-    amount: centsToAmount(mode === 'amount' ? toCents(amount ?? '0') : total),
+    amount: centsToAmount(requestedAmount),
     allocations,
-    remainingBalance: centsToAmount(total - (mode === 'amount' ? toCents(amount ?? '0') : total)),
+    remainingBalance: centsToAmount(total - requestedAmount),
     installmentCount: new Set(allocations.map((item) => item.installmentId).filter((id) => id !== null)).size,
   };
 }

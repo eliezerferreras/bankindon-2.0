@@ -23,7 +23,7 @@ const isValidTimezone=(value:string)=>{try{new Intl.DateTimeFormat('en-US',{time
 const companySchema = z.object({ companyName: z.string().trim().min(2).max(160), currency: z.enum(['DOP','USD','EUR']), locale: z.enum(['es','en','fr']), timezone: z.string().min(1).max(80).refine(isValidTimezone,'Zona horaria inválida'), graceDaysDefault: z.coerce.number().int().min(0).max(365) });
 const userSchema = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(190), password: z.string().min(12).max(200), role: z.enum(['admin','supervisor','collector']), language: z.enum(['es','en','fr']).default('es') });
 const loanSchema = z.object({ clientId: z.coerce.number().int().positive(), product: z.enum(['traditional','periodic_interest','fixed_periodic_interest']), principal: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/), monthlyRate: z.string().regex(/^\d{1,3}(?:\.\d{1,5})?$/), installmentCount: z.coerce.number().int().min(1).max(120).optional(), frequency: z.enum(['day','week','fortnight','month']).optional(), firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), graceDays: z.coerce.number().int().min(0).max(365), notes: z.string().trim().max(1000).optional(), disbursementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
-const paymentPreviewSchema=z.object({mode:z.enum(['amount','installments','payoff']),amount:z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/).optional(),installmentCount:z.coerce.number().int().min(1).max(120).optional(),currentCycleInterestOption:z.enum(['exact_days','fifteen_days','full_month']).optional()}).superRefine((value,context)=>{if(value.mode==='amount'&&!value.amount)context.addIssue({code:'custom',path:['amount'],message:'Amount is required'});if(value.mode==='installments'&&!value.installmentCount)context.addIssue({code:'custom',path:['installmentCount'],message:'Installment count is required'});});
+const paymentPreviewSchema=z.object({mode:z.enum(['amount','installments','payoff','capital']),amount:z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/).optional(),installmentCount:z.coerce.number().int().min(1).max(120).optional(),currentCycleInterestOption:z.enum(['exact_days','fifteen_days','full_month']).optional()}).superRefine((value,context)=>{if((value.mode==='amount'||value.mode==='capital')&&!value.amount)context.addIssue({code:'custom',path:['amount'],message:'Amount is required'});if(value.mode==='installments'&&!value.installmentCount)context.addIssue({code:'custom',path:['installmentCount'],message:'Installment count is required'});});
 const paymentSchema=paymentPreviewSchema.extend({paymentMethod:z.enum(['cash','bank_transfer','card','check','other']),reference:z.string().trim().max(120).optional(),notes:z.string().trim().max(500).optional()});
 const adjustmentSchema=z.object({reason:z.string().trim().min(5).max(500)});
 const loanCancelSchema=z.object({reason:z.string().trim().min(5).max(500),capitalReturned:z.literal(true)});
@@ -498,6 +498,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       let payoffOptions=undefined;
       let targetBalances=balances;
 
+      if(parsed.data.mode==='capital'&&loan.product==='traditional'){
+        return reply.code(400).send({error:'El abono a capital directo solo aplica a préstamos de interés periódico.'});
+      }
+
       if(parsed.data.mode==='payoff'&&loan.product!=='traditional'){
         const periodicCalculation=calculatePeriodicPayoffOptions(balances,principalOutstanding,today,parsed.data.currentCycleInterestOption);
         if(periodicCalculation){
@@ -506,7 +510,13 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
-      const plan=planPayment(targetBalances,parsed.data.mode as PaymentMode,parsed.data.amount,parsed.data.installmentCount,principalOutstanding);
+      const plan=planPayment(targetBalances,parsed.data.mode as PaymentMode,parsed.data.amount,parsed.data.installmentCount,principalOutstanding,today);
+      if(parsed.data.mode==='capital'){
+        const capitalPart=plan.allocations.filter((item)=>item.component==='principal').reduce((sum,item)=>sum+toCents(item.amount),0n);
+        if(capitalPart>=toCents(principalOutstanding)){
+          return reply.code(400).send({error:'Para cancelar el 100% del capital pendiente, usa Liquidación completa.'});
+        }
+      }
       return {
         loanId:String(loan.id),
         ...plan,
@@ -523,16 +533,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     if(!params.success||!parsed.success||!idempotencyKey.success)return reply.code(400).send({error:'La solicitud del pago no es válida. Actualiza la pantalla y vuelve a intentar.'});
     await runAccrualCycleForLoan(String(params.data.id));
     const connection=await pool.getConnection();
+    let paymentResponse:Record<string,unknown>|null=null;
+    let shouldRecalcAccrual=false;
     try{
       await connection.beginTransaction();
       await connection.query('SELECT id FROM company_settings WHERE id=1 FOR UPDATE');
       const [priorRows]=await connection.execute('SELECT id,amount,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);
       const prior=(priorRows as Array<Record<string,string>>)[0];
       if(prior){await connection.rollback();return {id:prior.id,loanId:prior.loanId,amount:prior.amount,status:prior.status,idempotent:true};}
-      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.status,l.principal_outstanding AS principalOutstanding,l.currency,c.first_name AS firstName,c.last_name AS lastName,c.phone,c.document_type AS documentType,c.document_number AS documentNumber FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? FOR UPDATE",[params.data.id]);
+      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.status,l.principal_outstanding AS principalOutstanding,l.interest_rate AS monthlyRate,l.currency,c.first_name AS firstName,c.last_name AS lastName,c.phone,c.document_type AS documentType,c.document_number AS documentNumber FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? FOR UPDATE",[params.data.id]);
       const loan=(loanRows as Array<Record<string,string>>)[0];
       if(!loan){await connection.rollback();return reply.code(404).send({error:'No se encontró el préstamo.'});}
       if(loan.status!=='active'){await connection.rollback();return reply.code(409).send({error:'Este préstamo no acepta pagos en su estado actual.'});}
+      if(parsed.data.mode==='capital'&&loan.product==='traditional'){await connection.rollback();return reply.code(400).send({error:'El abono a capital directo solo aplica a préstamos de interés periódico.'});}
       const balances=await getPaymentBalances(connection,String(loan.id));
 
       const today=businessDate((await connection.query('SELECT timezone FROM company_settings WHERE id=1').then(([rows])=>(rows as Array<{timezone:string}>)[0]))?.timezone??'America/Santo_Domingo');
@@ -552,10 +565,16 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
-      const plan=planPayment(targetBalances,parsed.data.mode as PaymentMode,parsed.data.amount,parsed.data.installmentCount,loan.principalOutstanding);
+      const plan=planPayment(targetBalances,parsed.data.mode as PaymentMode,parsed.data.amount,parsed.data.installmentCount,loan.principalOutstanding,today);
       const currencyComponent=(component:string)=>plan.allocations.filter((item)=>item.component===component).reduce((sum,item)=>sum+toCents(item.amount),0n);
       const capital=currencyComponent('principal');const currentInterest=currencyComponent('current_interest');const lateInterest=currencyComponent('late_interest');const penalty=currencyComponent('penalty');
-      const kind=parsed.data.mode==='payoff'?'payoff':parsed.data.mode==='installments'?'bulk':balances.some((item)=>item.dueDate>today)?'advance':'regular';
+      const principalAfter=toCents(loan.principalOutstanding)-capital;
+      if(principalAfter<0n)throw new Error('El pago excede el capital pendiente del préstamo.');
+      if(parsed.data.mode==='capital'&&principalAfter===0n){
+        await connection.rollback();
+        return reply.code(400).send({error:'Para liquidar el 100% del capital pendiente, usa Liquidación completa.'});
+      }
+      const kind=parsed.data.mode==='payoff'?'payoff':parsed.data.mode==='installments'?'bulk':parsed.data.mode==='capital'?(balances.some((item)=>!['paid','waived'].includes(item.status)&&item.dueDate<=today)?'regular':'advance'):balances.some((item)=>item.dueDate>today)?'advance':'regular';
       const [paymentResult]=await connection.execute('INSERT INTO payments (loan_id,client_id,amount,paid_at,payment_method,reference,kind,status,received_by,idempotency_key) VALUES (?,?,?,NOW(),?,?,?,\'posted\',?,?)',[loan.id,loan.clientId,plan.amount,parsed.data.paymentMethod,parsed.data.reference||null,kind,request.user!.id,idempotencyKey.data]);
       const paymentId=String((paymentResult as ResultSetHeader).insertId);
       for(const item of plan.allocations) await connection.execute('INSERT INTO payment_allocations (payment_id,installment_id,component,amount) VALUES (?,?,?,?)',[paymentId,item.installmentId,item.component,item.amount]);
@@ -565,12 +584,17 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const principalPart=components.get('principal')??0n;const interestPart=components.get('current_interest')??0n;
         await connection.execute('UPDATE installments SET principal_paid=principal_paid+?,interest_paid=interest_paid+? WHERE id=?',[centsToAmount(principalPart),centsToAmount(interestPart),installmentId]);
       }
-      const principalAfter=toCents(loan.principalOutstanding)-capital;
-      if(principalAfter<0n)throw new Error('El pago excede el capital pendiente del préstamo.');
       await connection.execute('UPDATE loans SET principal_outstanding=? WHERE id=?',[centsToAmount(principalAfter),loan.id]);
+      if(loan.product==='periodic_interest'&&capital>0n&&principalAfter>0n){
+        const newCycleTarget=calculateMonthlyInterest(principalAfter,rateToUnits(loan.monthlyRate));
+        await connection.execute("UPDATE installments SET interest_target=? WHERE loan_id=? AND status NOT IN ('paid','waived') AND due_date>? AND interest_paid=0",[centsToAmount(newCycleTarget),loan.id,today]);
+        shouldRecalcAccrual=true;
+      }
 
       const movementDescription=payoffCalculation
         ? `Liquidación total (${payoffCalculation.optionLabel}) · préstamo #${loan.id}`
+        : parsed.data.mode==='capital'
+        ? `Abono a capital · préstamo #${loan.id}`
         : `Pago recibido · préstamo #${loan.id}`;
 
       const [movementResult]=await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,current_interest_component,late_interest_component,penalty_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('payment_received','in',?,?,?,?,?,'payment',?,?,NOW(),?)",[plan.amount,centsToAmount(capital),centsToAmount(currentInterest),centsToAmount(lateInterest),centsToAmount(penalty),paymentId,movementDescription,request.user!.id]);
@@ -594,7 +618,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
       await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)',[request.user!.id,'payment.post','payment',paymentId,request.id,JSON.stringify({loanId:loan.id,movementId,mode:parsed.data.mode,amount:plan.amount,allocations:plan.allocations,payoffDetails})]);
       await connection.commit();
-      return reply.code(201).send({
+      paymentResponse={
         id:paymentId,
         loanId:String(loan.id),
         clientName:`${loan.firstName} ${loan.lastName}`,
@@ -609,13 +633,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         paidAt:new Date().toISOString(),
         receivedBy:request.user!.name,
         status:'posted',
-        remainingBalance:centsToAmount(remainingTotals),
+        remainingBalance:centsToAmount(loan.product==='traditional'?remainingTotals:principalAfter),
         allocations:plan.allocations,
         breakdown:{capital:centsToAmount(capital),currentInterest:centsToAmount(currentInterest),lateInterest:centsToAmount(lateInterest),penalty:centsToAmount(penalty)},
         payoffDetails
-      });
+      };
     }catch(error){await connection.rollback();if((error as {code?:string}).code==='ER_DUP_ENTRY'){const [rows]=await pool.execute('SELECT id,amount,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);const prior=(rows as Array<Record<string,string>>)[0];if(prior)return {id:prior.id,loanId:prior.loanId,amount:prior.amount,status:prior.status,idempotent:true};}throw error;}
     finally{connection.release();}
+    if(shouldRecalcAccrual){
+      await runAccrualCycleForLoan(String(params.data.id)).catch((error:unknown)=>{
+        request.log.warn({err:error,loanId:params.data.id},'No se pudo recalcular el devengo tras el abono a capital.');
+      });
+    }
+    return reply.code(201).send(paymentResponse);
   });
 
   app.post('/api/loans/:id/pause', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request,reply)=>{

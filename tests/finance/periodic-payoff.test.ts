@@ -126,3 +126,50 @@ test('planPayment with adjustedBalances balances out to 0 remaining and prioriti
   assert.equal(plan.allocations[3].amount, '100000.00');
 });
 
+test('planPayment capital mode covers matured cycle and applies remainder directly to principal without touching unmatured cycle', () => {
+  const installments: InstallmentBalance[] = [
+    {
+      id: 'inst-1',
+      number: 1,
+      dueDate: '2026-12-01',
+      periodStart: '2026-11-01',
+      daysInCycle: 30,
+      interestAccrued: '100.00',
+      status: 'due',
+      principalDue: '0.00',
+      principalPaid: '0.00',
+      interestTarget: '100.00',
+      interestPaid: '0.00',
+      lateAccrued: '0.00',
+      penaltyAccrued: '0.00',
+      latePaid: '0.00',
+      penaltyPaid: '0.00',
+    },
+    {
+      id: 'inst-2',
+      number: 2,
+      dueDate: '2027-01-01',
+      periodStart: '2026-12-01',
+      daysInCycle: 31,
+      interestAccrued: '3.23',
+      status: 'open',
+      principalDue: '0.00',
+      principalPaid: '0.00',
+      interestTarget: '100.00',
+      interestPaid: '0.00',
+      lateAccrued: '0.00',
+      penaltyAccrued: '0.00',
+      latePaid: '0.00',
+      penaltyPaid: '0.00',
+    },
+  ];
+
+  const plan = planPayment(installments, 'capital', '500.00', undefined, '1000.00', '2026-12-02');
+  assert.equal(plan.amount, '500.00');
+  assert.equal(plan.remainingBalance, '600.00');
+  assert.equal(plan.allocations.length, 2);
+  assert.deepEqual(plan.allocations[0], { installmentId: 'inst-1', component: 'current_interest', amount: '100.00' });
+  assert.deepEqual(plan.allocations[1], { installmentId: null, component: 'principal', amount: '400.00' });
+});
+
+
