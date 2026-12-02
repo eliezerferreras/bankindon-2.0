@@ -103,7 +103,7 @@ const signOut=async()=>{try{await api('/api/auth/logout',{method:'POST'});}final
     </aside>
     <main className="main-area"><header className="app-header"><button className="mobile-brand" onClick={()=>choosePage('overview')}><span className="brand-icon">B</span><strong>bankindon</strong></button><div className="header-context"><span>{settings?.companyName??'Bankindon'}</span><i>/</i><strong>{msg(language,nav.find(item=>item.id===page)!.key)}</strong></div><div className="header-tools"><div className={`global-search ${mobileSearchOpen?'search-open':''}`}><button className="search-toggle" type="button" aria-label={tr('search')} onClick={()=>setMobileSearchOpen(open=>!open)}><Icon name="search"/></button><input ref={searchRef} value={query} onChange={event=>setQuery(event.target.value)} onKeyDown={event=>{if(event.key==='Escape')setMobileSearchOpen(false);}} placeholder={tr('search')}/><kbd>⌘ K</kbd></div><span className="header-divider"/><label className="select-control language-control" title={tr('selectLanguage')}><Icon name="globe"/><select value={language} onChange={event=>void updatePreference({language:event.target.value as Language})}><option value="es">ES</option><option value="en">EN</option><option value="fr">FR</option></select></label><button className="theme-control" title={tr('changeTheme')} aria-label={tr('changeTheme')} onClick={()=>void updatePreference({theme:theme==='dark'?'light':'dark'})}><Icon name={theme==='dark'?'sun':'moon'}/></button><div className="header-avatar avatar">{initials(user.name)}</div></div></header>
       {notice&&<div className="notice-bar" role="alert"><span><Icon name="alert"/>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
-      <div className="page-frame">{page==='overview'&&<Overview language={language} settings={settings} metrics={metrics} userName={user.name} onPage={choosePage} onError={onError}/>}{page==='clients'&&<ClientsPage language={language} role={user.role} currency={settings?.currency??'DOP'} query={query} onError={onError}/ >}{page==='loans'&&<LoansPage language={language} currency={settings?.currency??'DOP'} settings={settings} role={user.role} query={query} onError={onError}/ >}{page==='payments'&&<PaymentsPage language={language} currency={settings?.currency??'DOP'} companyName={settings?.companyName??'Bankindon'} query={query} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='banki'&&<BankiPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} role={user.role} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='reports'&&<ReportsPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} onError={onError}/ >}{page==='settings'&&<SettingsPage language={language} settings={settings} user={user} onSave={setSettings} onError={onError}/ >}</div>
+      <div className="page-frame">{page==='overview'&&<Overview language={language} settings={settings} metrics={metrics} userName={user.name} onPage={choosePage} onError={onError}/>}{page==='clients'&&<ClientsPage language={language} role={user.role} currency={settings?.currency??'DOP'} settings={settings} query={query} onChanged={()=>void reloadWorkspace()} onError={onError}/ >}{page==='loans'&&<LoansPage language={language} currency={settings?.currency??'DOP'} settings={settings} role={user.role} query={query} onError={onError}/ >}{page==='payments'&&<PaymentsPage language={language} currency={settings?.currency??'DOP'} companyName={settings?.companyName??'Bankindon'} query={query} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='banki'&&<BankiPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} role={user.role} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='reports'&&<ReportsPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} onError={onError}/ >}{page==='settings'&&<SettingsPage language={language} settings={settings} user={user} onSave={setSettings} onError={onError}/ >}</div>
     </main><nav className="mobile-dock" aria-label={language==='es'?'Navegación principal':language==='fr'?'Navigation principale':'Main navigation'}>{nav.filter(item=>item.group==='work').map(item=><button key={item.id} className={page===item.id?'active':''} onClick={()=>choosePage(item.id)}><Icon name={item.icon}/><span>{msg(language,item.key)}</span></button>)}<button className={nav.some(item=>item.group==='manage'&&item.id===page)?'active':''} aria-expanded={mobileMoreOpen} onClick={()=>setMobileMoreOpen(open=>!open)}><span className="more-dots" aria-hidden="true">···</span><span>{language==='es'?'Más':language==='fr'?'Plus':'More'}</span></button>{mobileMoreOpen&&<div className="mobile-more-menu" role="menu">{nav.filter(item=>item.group==='manage').map(item=><button role="menuitem" key={item.id} className={page===item.id?'active':''} onClick={()=>choosePage(item.id)}><Icon name={item.icon}/><span>{msg(language,item.key)}</span></button>)}</div>}</nav>
   </div>;
 }
@@ -187,25 +187,30 @@ function Overview({language,settings,metrics,userName,onPage,onError}:{language:
   </div>}
 function MovementRow({item,currency,language}:{item:Movement;currency:string;language:Language}){return <div className="movement-entry"><span className={`movement-sign ${item.direction}`}>{item.direction==='in'?'+':'−'}</span><span className="movement-copy"><b>{item.description}</b><small>{date(item.occurredAt,language)} · {item.type.replaceAll('_',' ')}</small></span><strong className={item.direction}>{item.direction==='in'?'+':'−'}{money(item.amount,currency,language)}</strong></div>}
 
-function ClientsPage({language,role,currency,query,onError}:{language:Language;role:SessionUser['role'];currency:string;query:string;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const [items,setItems]=useState<Client[]>([]);const [total,setTotal]=useState(0);const [search,setSearch]=useState(query);const [dialog,setDialog]=useState<'create'|'import'|null>(null);const [selected,setSelected]=useState<Client|null>(null);const reload=useCallback(async()=>{try{const result=await api<{items:Client[];total:number}>(`/api/clients?limit=100&search=${encodeURIComponent(search)}`);setItems(result.items);setTotal(result.total);}catch(error){onError(errorText(error,tr('error')));}},[search,language,onError]);useEffect(()=>{const timer=setTimeout(()=>void reload(),160);return()=>clearTimeout(timer);},[reload]);useEffect(()=>setSearch(query),[query]);const collector=role==='collector';return <div className="page-content"><PageHeading eyebrow="RELACIONES · CARTERA" title={msg(language,'navClients')} description={msg(language,'profilesDescription')} action={<div className="button-row">{!collector&&<Button onClick={()=>setDialog('import')}>{tr('import')}</Button>}<Button kind="primary" onClick={()=>setDialog('create')}><Icon name="plus"/>{tr('newClient')}</Button></div>}/><Card className="list-surface"><div className="list-toolbar"><div className="list-heading"><strong>{total.toLocaleString(language==='es'?'es-DO':language==='fr'?'fr-FR':'en-US')} <span>{tr('clients').toLowerCase()}</span></strong><small>{language==='es'?'Abre una ficha para ver garantías y préstamos.':language==='fr'?'Ouvrez un profil pour voir les garanties et les prêts.':'Open a profile to see guarantees and loans.'}</small></div><label className="list-search"><Icon name="search"/><input value={search} onChange={event=>setSearch(event.target.value)} placeholder={tr('searchClient')}/>{search&&<button onClick={()=>setSearch('')} aria-label={tr('clear')}>×</button>}</label></div>{items.length?<><div className="client-card-list">{items.map(client=><button className="client-list-card" key={client.id} onClick={()=>setSelected(client)}><span className="client-avatar-large">{initials(`${client.firstName} ${client.lastName}`)}</span><span className="client-card-main"><strong>{client.firstName} {client.lastName}</strong><small>{client.documentType} · {client.documentNumber}</small><span>{client.phone}{client.email?` · ${client.email}`:''}</span></span><span className={`state-tag ${client.status==='active'?'state-active':'state-muted'}`}>{client.status==='active'?tr('active'):msg(language,'inactive')}</span><Icon name="arrow"/></button>)}</div><div className="list-footer">{language==='es'?`Mostrando ${items.length} de ${total} registros`:`Showing ${items.length} of ${total}`}</div></>:<Empty title={search?tr('noMatch'):tr('noClients')} description={msg(language,'emptyClientsHint')} action={!search&&<Button kind="primary" onClick={()=>setDialog('create')}><Icon name="plus"/>{tr('newClient')}</Button>}/>}</Card>{dialog==='create'&&<ClientCreate language={language} onClose={()=>setDialog(null)} onCreated={()=>{setDialog(null);void reload();}} onError={onError}/ >}{dialog==='import'&&<ClientImport language={language} onClose={()=>setDialog(null)} onCreated={()=>{setDialog(null);void reload();}} onError={onError}/ >}{selected&&<ClientProfileView client={selected} language={language} currency={currency} role={role} onClose={()=>setSelected(null)} onChanged={()=>void reload()} onError={onError}/>}</div>}
+function ClientsPage({language,role,currency,settings,query,onChanged,onError}:{language:Language;role:SessionUser['role'];currency:string;settings:Settings|null;query:string;onChanged:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const [items,setItems]=useState<Client[]>([]);const [total,setTotal]=useState(0);const [search,setSearch]=useState(query);const [dialog,setDialog]=useState<'create'|'import'|null>(null);const [selected,setSelected]=useState<Client|null>(null);const reload=useCallback(async()=>{try{const result=await api<{items:Client[];total:number}>(`/api/clients?limit=100&search=${encodeURIComponent(search)}`);setItems(result.items);setTotal(result.total);}catch(error){onError(errorText(error,tr('error')));}},[search,language,onError]);useEffect(()=>{const timer=setTimeout(()=>void reload(),160);return()=>clearTimeout(timer);},[reload]);useEffect(()=>setSearch(query),[query]);const collector=role==='collector';return <div className="page-content"><PageHeading eyebrow="RELACIONES · CARTERA" title={msg(language,'navClients')} description={msg(language,'profilesDescription')} action={<div className="button-row">{!collector&&<Button onClick={()=>setDialog('import')}>{tr('import')}</Button>}<Button kind="primary" onClick={()=>setDialog('create')}><Icon name="plus"/>{tr('newClient')}</Button></div>}/><Card className="list-surface"><div className="list-toolbar"><div className="list-heading"><strong>{total.toLocaleString(language==='es'?'es-DO':language==='fr'?'fr-FR':'en-US')} <span>{tr('clients').toLowerCase()}</span></strong><small>{language==='es'?'Abre una ficha para ver garantías y préstamos.':language==='fr'?'Ouvrez un profil pour voir les garanties et les prêts.':'Open a profile to see guarantees and loans.'}</small></div><label className="list-search"><Icon name="search"/><input value={search} onChange={event=>setSearch(event.target.value)} placeholder={tr('searchClient')}/>{search&&<button onClick={()=>setSearch('')} aria-label={tr('clear')}>×</button>}</label></div>{items.length?<><div className="client-card-list">{items.map(client=><button className="client-list-card" key={client.id} onClick={()=>setSelected(client)}><span className="client-avatar-large">{initials(`${client.firstName} ${client.lastName}`)}</span><span className="client-card-main"><strong>{client.firstName} {client.lastName}</strong><small>{client.documentType} · {client.documentNumber}</small><span>{client.phone}{client.email?` · ${client.email}`:''}</span></span><span className={`state-tag ${client.status==='active'?'state-active':'state-muted'}`}>{client.status==='active'?tr('active'):msg(language,'inactive')}</span><Icon name="arrow"/></button>)}</div><div className="list-footer">{language==='es'?`Mostrando ${items.length} de ${total} registros`:`Showing ${items.length} of ${total}`}</div></>:<Empty title={search?tr('noMatch'):tr('noClients')} description={msg(language,'emptyClientsHint')} action={!search&&<Button kind="primary" onClick={()=>setDialog('create')}><Icon name="plus"/>{tr('newClient')}</Button>}/>}</Card>{dialog==='create'&&<ClientCreate language={language} onClose={()=>setDialog(null)} onCreated={()=>{setDialog(null);void reload();onChanged();}} onError={onError}/ >}{dialog==='import'&&<ClientImport language={language} onClose={()=>setDialog(null)} onCreated={()=>{setDialog(null);void reload();onChanged();}} onError={onError}/ >}{selected&&<ClientProfileView client={selected} language={language} currency={currency} settings={settings} role={role} onClose={()=>setSelected(null)} onChanged={()=>{void reload();onChanged();}} onError={onError}/>}</div>}
 
 function ClientCreate({language,onClose,onCreated,onError}:{language:Language;onClose:()=>void;onCreated:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[busy,setBusy]=useState(false);const[error,setError]=useState('');const[front,setFront]=useState<File|null>(null);const[back,setBack]=useState<File|null>(null);const read=async(file:File,side:'front'|'back')=>new Promise<{side:'front'|'back';fileName:string;dataUrl:string}>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve({side,fileName:file.name,dataUrl:String(reader.result)});reader.onerror=()=>reject(new Error(tr('error')));reader.readAsDataURL(file);});const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy(true);setError('');const form=new FormData(event.currentTarget);try{const documents=await Promise.all([front&&read(front,'front'),back&&read(back,'back')].filter(Boolean) as Array<Promise<{side:'front'|'back';fileName:string;dataUrl:string}>>);await api('/api/clients',{method:'POST',body:JSON.stringify({firstName:form.get('firstName'),lastName:form.get('lastName'),countryCode:form.get('countryCode'),documentType:form.get('documentType'),documentNumber:form.get('documentNumber'),phone:form.get('phone'),email:form.get('email'),address:form.get('address'),documents})});onCreated();}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}finally{setBusy(false);}};const docOptions=clientDocumentOptions;const[country,setCountry]=useState('DO');return <Modal title={tr('newClient')} onClose={onClose} wide><form className="form-layout" onSubmit={submit}><div className="form-grid"><Field label={tr('firstName')} name="firstName" required/><Field label={tr('lastName')} name="lastName" required/><label className="form-field"><span>{tr('country')}</span><select name="countryCode" value={country} onChange={event=>setCountry(event.target.value)}><option value="DO">{tr('countryDO')}</option><option value="ES">{tr('countryES')}</option><option value="US">{tr('countryUS')}</option><option value="OT">{tr('countryOT')}</option></select></label><label className="form-field"><span>{tr('documentType')}</span><select name="documentType">{docOptions(country).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label><Field label={tr('documentNumber')} name="documentNumber" required/><Field label={tr('phone')} name="phone" required/><Field label={tr('email')} name="email" type="email"/><Field label={tr('address')} name="address"/></div><section className="document-upload"><div><strong>{tr('documents')}</strong><small>{tr('imageHelp')}</small></div><div className="upload-pair"><label className="upload-slot"><span>{tr('front')}</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>setFront(event.target.files?.[0]??null)}/>{front&&<small>{front.name}</small>}</label><label className="upload-slot"><span>{tr('back')}</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={event=>setBack(event.target.files?.[0]??null)}/>{back&&<small>{back.name}</small>}</label></div><small className="privacy-note">{tr('privacy')}</small></section><FormError>{error}</FormError><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button><Button kind="primary" type="submit" disabled={busy}>{busy?tr('loading'):tr('create')} <Icon name="arrow"/></Button></div></form></Modal>}
 
 function ClientImport({language,onClose,onCreated,onError}:{language:Language;onClose:()=>void;onCreated:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[csv,setCsv]=useState('');const[report,setReport]=useState<Record<string,unknown>|null>(null);const[error,setError]=useState('');const[busy,setBusy]=useState(false);const preview=async()=>{setBusy(true);try{setReport(await api<Record<string,unknown>>('/api/clients/import/preview',{method:'POST',body:JSON.stringify({csv})}));}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}finally{setBusy(false);}};const submit=async()=>{setBusy(true);try{await api('/api/clients/import',{method:'POST',body:JSON.stringify({csv})});onCreated();}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}finally{setBusy(false);}};return <Modal title={tr('import')} onClose={onClose} wide><div className="form-layout"><p className="form-intro">{msg(language,'importClientsHelp')}</p><label className="form-field"><span>CSV</span><textarea rows={8} value={csv} onChange={event=>{setCsv(event.target.value);setReport(null);}} placeholder="nombre,apellidos,tipo_documento,identificacion,telefono"/></label><FormError>{error}</FormError>{report&&<div className="simulation-panel"><strong>{tr('review')}</strong><span>{tr('valid')}: {String(report.valid??0)} · {tr('duplicates')}: {String(report.duplicates??0)} · {tr('invalid')}: {String(report.invalid??0)}</span></div>}<div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button>{report?<Button kind="primary" onClick={()=>void submit()} disabled={busy||Number(report.valid)===0}>{busy?tr('loading'):tr('confirmImport')}</Button>:<Button kind="primary" onClick={()=>void preview()} disabled={busy||!csv}>{busy?tr('loading'):tr('review')}</Button>}</div></div></Modal>}
 
-function ClientProfileView({client,language,currency,role,onClose,onChanged,onError}:{client:Client;language:Language;currency:string;role:SessionUser['role'];onClose:()=>void;onChanged:()=>void;onError:(message:string)=>void}){
+function ClientProfileView({client,language,currency,settings,role,onClose,onChanged,onError}:{client:Client;language:Language;currency:string;settings:Settings|null;role:SessionUser['role'];onClose:()=>void;onChanged:()=>void;onError:(message:string)=>void}){
   const tr=(key:Word)=>tx(language,key);
   const [profile,setProfile]=useState<ClientProfile|null>(null);
   const [tab,setTab]=useState<'active'|'paid'>('active');
   const [guarantee,setGuarantee]=useState(false);
   const [showDocuments,setShowDocuments]=useState(false);
   const [loanDetail,setLoanDetail]=useState<Loan|null>(null);
+  const [creatingLoan,setCreatingLoan]=useState(false);
+  const [payingLoan,setPayingLoan]=useState<Loan|null>(null);
+  const [pickLoanToPay,setPickLoanToPay]=useState(false);
+  const [completedReceipt,setCompletedReceipt]=useState<PaymentReceiptData|null>(null);
   const [editing,setEditing]=useState(false);
   const [deleting,setDeleting]=useState(false);
   const loadProfile=useCallback(()=>api<ClientProfile>(`/api/clients/${client.id}`).then(setProfile).catch(error=>onError(errorText(error,tr('error')))),[client.id,language,onError]);
   useEffect(()=>{void loadProfile();},[loadProfile]);
   if(!profile)return <Modal title={tr('details')} onClose={onClose}><div className="page-loading">{tr('loading')}</div></Modal>;
   const person=profile.client;
+  const activeLoans=profile.loans.filter(loan=>loan.status==='active');
   const loanList=profile.loans.filter(loan=>tab==='active'?loan.status==='active'||loan.status==='paused':loan.status==='paid');
   const canManage=role!=='collector';
   return <Modal title={`${person.firstName} ${person.lastName}`} onClose={onClose} wide>
@@ -217,6 +222,8 @@ function ClientProfileView({client,language,currency,role,onClose,onChanged,onEr
           <h3>{person.documentType} · {person.documentNumber}</h3>
           <p>{person.phone}{person.email?` · ${person.email}`:''}</p>
           <div className="button-row">
+            {canManage&&person.status==='active'&&<Button kind="primary" onClick={()=>setCreatingLoan(true)}><Icon name="plus"/>{tr('newLoan')}</Button>}
+            {activeLoans.length>0&&<Button kind={canManage?'secondary':'primary'} onClick={()=>activeLoans.length===1?setPayingLoan(activeLoans[0]):setPickLoanToPay(true)}>{tr('registerPayment')} <Icon name="arrow"/></Button>}
             {canManage&&<Button kind="quiet" onClick={()=>setShowDocuments(true)}>{tr('documents')}</Button>}
             {canManage&&<Button kind="quiet" onClick={()=>setEditing(true)}>{tr('edit')}</Button>}
             {canManage&&<Button kind="danger" onClick={()=>setDeleting(true)}>{tr('delete')}</Button>}
@@ -242,11 +249,15 @@ function ClientProfileView({client,language,currency,role,onClose,onChanged,onEr
           <button className={tab==='active'?'selected':''} onClick={()=>setTab('active')}>{tr('activeLoanList')} <b>{profile.loanCounts.active}</b></button>
           <button className={tab==='paid'?'selected':''} onClick={()=>setTab('paid')}>{tr('paidLoanList')} <b>{profile.loanCounts.paid}</b></button>
         </div>
-        {loanList.length?loanList.map(loan=><button className="profile-loan-row" key={loan.id} onClick={()=>setLoanDetail(loan)}><div><b>#{loan.id} · {productName(loan.product,language)}</b><small>{tr('currentRate')}: {loan.monthlyRate}% · {tr('firstDue')}: {date(loan.firstDueDate,language)}</small></div><strong>{money(loan.principal_outstanding,currency,language)}</strong><Icon name="arrow"/></button>):<p className="subtle-copy">{tab==='active'?msg(language,'noActiveLoans'):tr('noLoans')}</p>}
+        {loanList.length?loanList.map(loan=><div className="profile-loan-row" key={loan.id}><button type="button" className="profile-loan-main" onClick={()=>setLoanDetail(loan)}><div><b>#{loan.id} · {productName(loan.product,language)}</b><small>{tr('currentRate')}: {loan.monthlyRate}% · {tr('firstDue')}: {date(loan.firstDueDate,language)}</small></div><strong>{money(loan.principal_outstanding,currency,language)}</strong></button>{loan.status==='active'&&<Button kind="quiet" onClick={()=>setPayingLoan(loan)}>{tr('registerPayment')}</Button>}</div>):<p className="subtle-copy">{tab==='active'?msg(language,'noActiveLoans'):tr('noLoans')}</p>}
       </Card>
       <Button kind="quiet" onClick={()=>onClose()}>{tr('cancel')}</Button>
       {showDocuments&&<ClientDocuments clientId={person.id} language={language} onClose={()=>setShowDocuments(false)} onError={onError}/>}
-      {loanDetail&&<LoanProfile loan={loanDetail} language={language} currency={currency} role={role} onClose={()=>setLoanDetail(null)} onError={onError} onChanged={()=>{setLoanDetail(null);void loadProfile();}}/>}
+      {loanDetail&&<LoanProfile loan={loanDetail} language={language} currency={currency} role={role} companyName={settings?.companyName??'Bankindon'} onClose={()=>setLoanDetail(null)} onError={onError} onChanged={()=>{setLoanDetail(null);onChanged();void loadProfile();}}/>}
+      {creatingLoan&&<LoanCreate language={language} currency={currency} settings={settings} initialClientId={person.id} onClose={()=>setCreatingLoan(false)} onCreated={()=>{setCreatingLoan(false);onChanged();void loadProfile();}} onError={onError}/>}
+      {pickLoanToPay&&<ClientActiveLoansModal clientName={`${person.firstName} ${person.lastName}`} loans={activeLoans} language={language} currency={currency} onSelect={loan=>{setPickLoanToPay(false);setPayingLoan(loan);}} onClose={()=>setPickLoanToPay(false)}/>}
+      {payingLoan&&<PaymentModal loan={payingLoan} language={language} currency={currency} onClose={()=>setPayingLoan(null)} onCompleted={receipt=>{setPayingLoan(null);setCompletedReceipt(receipt);onChanged();void loadProfile();}}/>}
+      {completedReceipt&&<PaymentReceiptModal receipt={completedReceipt} companyName={settings?.companyName??'Bankindon'} language={language} onSelectLoanForPayment={nextLoan=>{setCompletedReceipt(null);setPayingLoan(nextLoan);}} onClose={()=>setCompletedReceipt(null)}/>}
       {guarantee&&<GuaranteeCreate clientId={person.id} loans={profile.loans} language={language} onClose={()=>setGuarantee(false)} onCreated={()=>{setGuarantee(false);void loadProfile();}} onError={onError}/>}
       {editing&&<ClientEdit client={person} language={language} onClose={()=>setEditing(false)} onSaved={()=>{setEditing(false);onChanged();void loadProfile();}} onError={onError}/>}
       {deleting&&<ClientDeleteDialog client={person} loanCount={profile.loanCounts.all} language={language} onClose={()=>setDeleting(false)} onDeleted={()=>{onChanged();onClose();}} onError={onError}/>}
@@ -323,7 +334,7 @@ function GuaranteeCreate({clientId,loans,language,onClose,onCreated,onError}:{cl
 
 function LoansPage({language,currency,settings,role,query,onError}:{language:Language;currency:string;settings:Settings|null;role:SessionUser['role'];query:string;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[items,setItems]=useState<Loan[]>([]);const[total,setTotal]=useState(0);const[search,setSearch]=useState('');const[status,setStatus]=useState('all');const[product,setProduct]=useState('all');const[sort,setSort]=useState('recent');const[create,setCreate]=useState(false);const[detail,setDetail]=useState<Loan|null>(null);const reload=useCallback(async()=>{try{const result=await api<{items:Loan[];total:number}>(`/api/loans?status=all&search=${encodeURIComponent(search)}&limit=100&offset=0`);setItems(result.items);setTotal(result.total);}catch(error){onError(errorText(error,tr('error')));}},[search,language,onError]);const loadMore=async()=>{try{const result=await api<{items:Loan[];total:number}>(`/api/loans?status=all&search=${encodeURIComponent(search)}&limit=100&offset=${items.length}`);setItems(previous=>[...previous,...result.items]);setTotal(result.total);}catch(error){onError(errorText(error,tr('error')));}};useEffect(()=>{const timer=setTimeout(()=>void reload(),150);return()=>clearTimeout(timer);},[reload]);useEffect(()=>setSearch(query),[query]);const statusItems=items.filter(item=>status==='all'?item.status!=='cancelled':item.status===status);const filtered=statusItems.filter(item=>(product==='all'||item.product===product)&&(!search||`${item.firstName} ${item.lastName} ${item.documentNumber} ${item.id}`.toLocaleLowerCase(language).includes(search.toLocaleLowerCase(language))));const sorted=[...filtered].sort((a,b)=>sort==='name'?`${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`,language):sort==='balance'?Number(b.principal_outstanding)-Number(a.principal_outstanding):sort==='due'?a.firstDueDate.localeCompare(b.firstDueDate):new Date(b.createdAt).getTime()-new Date(a.createdAt).getTime());const canCreate=role!=='collector';const statuses=['all','active','paused','paid'];const products:['all'|Product,string][]=[['all','allProducts'],['traditional','traditional'],['periodic_interest','periodic'],['fixed_periodic_interest','fixed']];return <div className="page-content"><PageHeading eyebrow="CARTERA · CRÉDITO" title={msg(language,'navLoans')} description={msg(language,'loansIntro')} action={canCreate&&<Button kind="primary" onClick={()=>setCreate(true)}><Icon name="plus"/>{tr('newLoan')}</Button>}/><Card className="loan-workspace"><div className="loan-toolbar-new"><div><span className="page-eyebrow">{tr('filters')}</span><strong>{sorted.length} <small>/ {total}</small></strong></div><label className="list-search"><Icon name="search"/><input value={search} onChange={event=>setSearch(event.target.value)} placeholder={tr('searchLoan')}/>{search&&<button onClick={()=>setSearch('')}>×</button>}</label></div><div className="filter-bar"><span>{tr('status')}</span>{statuses.map(value=><button key={value} className={status===value?'selected':''} onClick={()=>setStatus(value)}>{value==='all'?tr('all'):tr(value as Word)} <b>{items.filter(item=>value==='all'?item.status!=='cancelled':item.status===value).length}</b></button>)}</div><div className="filter-bar product-bar"><span>{tr('product')}</span>{products.map(([value,key])=><button key={value} className={product===value?'selected':''} onClick={()=>setProduct(value)}>{tr(key as Word)} <b>{value==='all'?statusItems.length:statusItems.filter(item=>item.product===value).length}</b></button>)}</div><div className="loan-sort-row"><span>{sorted.length} {language==='es'?'préstamos encontrados':'loans found'}</span><label>{language==='es'?'Ordenar':'Sort'}<select value={sort} onChange={event=>setSort(event.target.value)}><option value="recent">{msg(language,'sortRecent')}</option><option value="name">{msg(language,'sortName')}</option><option value="due">{msg(language,'sortDue')}</option><option value="balance">{msg(language,'sortBalance')}</option></select></label></div>{sorted.length?<><div className="loan-results">{sorted.map(loan=><button className="loan-result-card" key={loan.id} onClick={()=>setDetail(loan)}><div className="loan-result-head"><span className="client-avatar-large">{initials(`${loan.firstName} ${loan.lastName}`)}</span><span className="loan-client-copy"><strong>{loan.firstName} {loan.lastName}</strong><small>{tr('document')} · {loan.documentNumber}</small></span><span className={`state-tag ${loan.status==='active'?'state-active':loan.status==='paused'?'state-paused':'state-muted'}`}>{tr(loan.status as Word)}</span></div><div className="loan-result-product"><span>{productName(loan.product,language)} <i>·</i> #{loan.id}</span><strong>{money(loan.principal_outstanding,currency,language)}<small>{tr('balance')}</small></strong></div><div className="loan-result-foot"><span>{tr('due')}: {date(loan.firstDueDate,language)}</span><span>{tr('accrued')}: {money(loan.incomePending,currency,language)}</span><b>{tr('details')} <Icon name="arrow"/></b></div></button>)}</div>{items.length<total&&<div className="load-more-row"><Button onClick={()=>void loadMore()}>{language==='es'?'Cargar más préstamos':language==='fr'?'Charger plus de prêts':'Load more loans'} · {items.length}/{total}</Button></div>}</>:<Empty title={items.length?tr('noMatch'):tr('noLoans')} description={tr('searchLoan')}/>}</Card>{create&&<LoanCreate language={language} currency={currency} settings={settings} onClose={()=>setCreate(false)} onCreated={()=>{setCreate(false);void reload();}} onError={onError}/ >}{detail&&<LoanProfile loan={detail} language={language} currency={currency} role={role} companyName={settings?.companyName??'Bankindon'} onClose={()=>setDetail(null)} onError={onError} onChanged={()=>void reload()}/>}</div>}
 
-function LoanCreate({language,currency,settings,onClose,onCreated,onError}:{language:Language;currency:string;settings:Settings|null;onClose:()=>void;onCreated:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[clients,setClients]=useState<Client[]>([]);const[clientId,setClientId]=useState('');const[product,setProduct]=useState<Product>('traditional');const[preview,setPreview]=useState<SimulationPreview|null>(null);const[error,setError]=useState('');const[busy,setBusy]=useState(false);useEffect(()=>{api<{items:Client[]}>('/api/clients?limit=100').then(result=>setClients(result.items)).catch(error=>setError(errorText(error,tr('error'))));},[language]);const selectedClient=clients.find(client=>String(client.id)===clientId);const makePayload=(form:HTMLFormElement)=>{const data=new FormData(form);const disbursement=String(data.get('disbursementDate')||'');return{clientId:Number(data.get('clientId')),product,principal:String(data.get('principal')),monthlyRate:String(data.get('monthlyRate')),installmentCount:product==='traditional'?Number(data.get('installmentCount')):undefined,frequency:product==='traditional'?String(data.get('frequency')):undefined,firstDueDate:String(data.get('firstDueDate')),graceDays:Number(data.get('graceDays')??settings?.graceDaysDefault??0),notes:String(data.get('notes')??''),disbursementDate:disbursement||undefined};};const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy(true);setError('');try{const payload=makePayload(event.currentTarget);if(!preview){setPreview(await api<SimulationPreview>('/api/loans/preview',{method:'POST',body:JSON.stringify(payload)}));return;}await api('/api/loans',{method:'POST',body:JSON.stringify(payload)});onCreated();}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}finally{setBusy(false);}};const freq:Record<string,Word>={month:'monthly',fortnight:'fortnightly',week:'weekly',day:'daily'};return <Modal title={tr('newLoan')} onClose={onClose} wide><form className="form-layout" onSubmit={submit} onChange={()=>setPreview(null)}><div className="form-grid"><SelectField label={tr('client')} name="clientId" value={clientId} onChange={event=>setClientId(event.target.value)}><option value="">{tr('selectClient')}</option>{clients.map(client=><option key={client.id} value={client.id}>{client.firstName} {client.lastName} · {client.documentNumber}</option>)}</SelectField><label className="form-field"><span>{tr('loanProduct')}</span><select value={product} onChange={event=>{setProduct(event.target.value as Product);setPreview(null);}}><option value="traditional">{tr('traditional')}</option><option value="periodic_interest">{tr('periodic')}</option><option value="fixed_periodic_interest">{tr('fixed')}</option></select></label><Field label={`${tr('principal')} · ${currency}`} name="principal" type="number" min="0.01" step="0.01" required/><Field label={`${tr('currentRate')} (%)`} name="monthlyRate" type="number" min="0.00001" step="0.00001" required/>{product==='traditional'&&<><Field label={tr('installmentCount')} name="installmentCount" type="number" min="1" step="1" required/><SelectField label={tr('frequency')} name="frequency" defaultValue="month">{Object.entries(freq).map(([value,key])=><option key={value} value={value}>{tr(key)}</option>)}</SelectField></>}<DateField label={tr('firstDue')} name="firstDueDate" required language={language} onValueChange={()=>setPreview(null)}/><DateField label={language==='es'?'Fecha de desembolso (opcional)':language==='fr'?'Date de décaissement (optionnel)':'Disbursement date (optional)'} name="disbursementDate" language={language} max={localTodayIso()} help={language==='es'?'Obligatoria si el primer vencimiento es hoy o anterior.':language==='fr'?'Obligatoire si la première échéance est aujourd’hui ou antérieure.':'Required if the first due date is today or earlier.'} onValueChange={()=>setPreview(null)}/><Field label={tr('grace')} name="graceDays" type="number" min="0" defaultValue={String(settings?.graceDaysDefault??0)}/><Field label={tr('note')} name="notes"/></div>{preview&&<SimulationPanel preview={preview} client={selectedClient?{name:`${selectedClient.firstName} ${selectedClient.lastName}`,document:selectedClient.documentNumber}:undefined} language={language} currency={currency}/>}<FormError>{error}</FormError><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button><Button kind="primary" type="submit" disabled={busy||clients.length===0}>{busy?tr('loading'):preview?tr('confirmLoan'):tr('simulate')} <Icon name="arrow"/></Button></div></form></Modal>}
+function LoanCreate({language,currency,settings,initialClientId='',onClose,onCreated,onError}:{language:Language;currency:string;settings:Settings|null;initialClientId?:string;onClose:()=>void;onCreated:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[clients,setClients]=useState<Client[]>([]);const[clientId,setClientId]=useState(initialClientId);const[product,setProduct]=useState<Product>('traditional');const[preview,setPreview]=useState<SimulationPreview|null>(null);const[error,setError]=useState('');const[busy,setBusy]=useState(false);useEffect(()=>{api<{items:Client[]}>('/api/clients?limit=100').then(result=>setClients(result.items)).catch(error=>setError(errorText(error,tr('error'))));},[language]);const selectedClient=clients.find(client=>String(client.id)===clientId);const makePayload=(form:HTMLFormElement)=>{const data=new FormData(form);const disbursement=String(data.get('disbursementDate')||'');return{clientId:Number(data.get('clientId')),product,principal:String(data.get('principal')),monthlyRate:String(data.get('monthlyRate')),installmentCount:product==='traditional'?Number(data.get('installmentCount')):undefined,frequency:product==='traditional'?String(data.get('frequency')):undefined,firstDueDate:String(data.get('firstDueDate')),graceDays:Number(data.get('graceDays')??settings?.graceDaysDefault??0),notes:String(data.get('notes')??''),disbursementDate:disbursement||undefined};};const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy(true);setError('');try{const payload=makePayload(event.currentTarget);if(!preview){setPreview(await api<SimulationPreview>('/api/loans/preview',{method:'POST',body:JSON.stringify(payload)}));return;}await api('/api/loans',{method:'POST',body:JSON.stringify(payload)});onCreated();}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}finally{setBusy(false);}};const freq:Record<string,Word>={month:'monthly',fortnight:'fortnightly',week:'weekly',day:'daily'};return <Modal title={tr('newLoan')} onClose={onClose} wide><form className="form-layout" onSubmit={submit} onChange={()=>setPreview(null)}><div className="form-grid"><SelectField label={tr('client')} name="clientId" value={clientId} onChange={event=>setClientId(event.target.value)}><option value="">{tr('selectClient')}</option>{clients.map(client=><option key={client.id} value={client.id}>{client.firstName} {client.lastName} · {client.documentNumber}</option>)}</SelectField><label className="form-field"><span>{tr('loanProduct')}</span><select value={product} onChange={event=>{setProduct(event.target.value as Product);setPreview(null);}}><option value="traditional">{tr('traditional')}</option><option value="periodic_interest">{tr('periodic')}</option><option value="fixed_periodic_interest">{tr('fixed')}</option></select></label><Field label={`${tr('principal')} · ${currency}`} name="principal" type="number" min="0.01" step="0.01" required/><Field label={`${tr('currentRate')} (%)`} name="monthlyRate" type="number" min="0.00001" step="0.00001" required/>{product==='traditional'&&<><Field label={tr('installmentCount')} name="installmentCount" type="number" min="1" step="1" required/><SelectField label={tr('frequency')} name="frequency" defaultValue="month">{Object.entries(freq).map(([value,key])=><option key={value} value={value}>{tr(key)}</option>)}</SelectField></>}<DateField label={tr('firstDue')} name="firstDueDate" required language={language} onValueChange={()=>setPreview(null)}/><DateField label={language==='es'?'Fecha de desembolso (opcional)':language==='fr'?'Date de décaissement (optionnel)':'Disbursement date (optional)'} name="disbursementDate" language={language} max={localTodayIso()} help={language==='es'?'Obligatoria si el primer vencimiento es hoy o anterior.':language==='fr'?'Obligatoire si la première échéance est aujourd’hui ou antérieure.':'Required if the first due date is today or earlier.'} onValueChange={()=>setPreview(null)}/><Field label={tr('grace')} name="graceDays" type="number" min="0" defaultValue={String(settings?.graceDaysDefault??0)}/><Field label={tr('note')} name="notes"/></div>{preview&&<SimulationPanel preview={preview} client={selectedClient?{name:`${selectedClient.firstName} ${selectedClient.lastName}`,document:selectedClient.documentNumber}:undefined} language={language} currency={currency}/>}<FormError>{error}</FormError><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button><Button kind="primary" type="submit" disabled={busy||clients.length===0}>{busy?tr('loading'):preview?tr('confirmLoan'):tr('simulate')} <Icon name="arrow"/></Button></div></form></Modal>}
 
 function ClientDocuments({clientId,language,onClose,onError}:{clientId:string;language:Language;onClose:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[items,setItems]=useState<Array<{id:string;side:string;mimeType:string;originalName:string;fileSize:number;url?:string}>>([]);const[loading,setLoading]=useState(true);useEffect(()=>{let alive=true;const urls:string[]=[];void(async()=>{try{const docs=await api<Array<{id:string;side:string;mimeType:string;originalName:string;fileSize:number}>>(`/api/clients/${clientId}/documents`);const resolved=[] as Array<{id:string;side:string;mimeType:string;originalName:string;fileSize:number;url:string}>;for(const doc of docs){const url=URL.createObjectURL(await apiFile(`/api/client-documents/${doc.id}/file`));urls.push(url);resolved.push({...doc,url});if(!alive){urls.forEach(URL.revokeObjectURL);return;}}if(alive)setItems(resolved);}catch(error){onError(errorText(error,tr('error')));}finally{if(alive)setLoading(false);}})();return()=>{alive=false;urls.forEach(URL.revokeObjectURL);};},[clientId,language,onError]);return <Modal title={tr('documents')} onClose={onClose}><div className="document-gallery">{loading?<div className="page-loading">{tr('loading')}</div>:items.length?items.map(item=><figure key={item.id}><img src={item.url} alt={`${item.side==='front'?tr('front'):tr('back')} · ${item.originalName}`}/><figcaption>{item.side==='front'?tr('front'):tr('back')} · {item.originalName}</figcaption></figure>):<Empty title={tr('documents')} description={tr('noData')}/>}</div><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button></div></Modal>}
 
@@ -374,9 +385,46 @@ function ReasonDialog({title,language,onClose,onSubmit}:{title:string;language:L
 
 function CancelLoanDialog({loanId,currency,principal,language,onClose,onCancelled}:{loanId:string;currency:string;principal:string;language:Language;onClose:()=>void;onCancelled:()=>void}){const[reason,setReason]=useState('');const[confirmed,setConfirmed]=useState(false);const[error,setError]=useState('');const[busy,setBusy]=useState(false);const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();if(!confirmed)return;setBusy(true);setError('');try{await api(`/api/loans/${loanId}/cancel`,{method:'POST',body:JSON.stringify({reason,capitalReturned:true})});onCancelled();}catch(error){setError(errorText(error,language==='es'?'No se pudo anular el préstamo.':'Could not cancel the loan.'));}finally{setBusy(false);}};const copy=language==='es'?{title:'Anular préstamo',warning:'Esta operación cierra el préstamo, condona sus cuotas pendientes y registra la devolución del capital a la caja.',capital:'Capital que debe devolverse',confirm:'Confirmo que el capital fue devuelto físicamente a la caja.',reason:'Motivo de anulación'}:language==='fr'?{title:'Annuler le prêt',warning:'Cette opération clôt le prêt, annule les échéances restantes et enregistre le retour du capital en caisse.',capital:'Capital à restituer',confirm:'Je confirme que le capital a été physiquement rendu à la caisse.',reason:'Motif de l’annulation'}:{title:'Cancel loan',warning:'This closes the loan, waives its remaining installments, and records the principal returned to cash.',capital:'Principal to return',confirm:'I confirm the principal was physically returned to cash.',reason:'Cancellation reason'};return <Modal title={copy.title} onClose={onClose}><form className="form-layout" onSubmit={submit}><div className="form-alert">{copy.warning}<br/><b>{copy.capital}: {money(principal,currency,language)}</b></div><label className="confirmation-field"><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/><span>{copy.confirm}</span></label><label className="form-field"><span>{copy.reason} *</span><textarea value={reason} onChange={event=>setReason(event.target.value)} minLength={5} maxLength={500} required rows={3}/></label><FormError>{error}</FormError><div className="modal-actions"><Button onClick={onClose}>{tx(language,'cancel')}</Button><Button kind="primary" type="submit" disabled={busy||!confirmed}>{busy?tx(language,'loading'):copy.title} <Icon name="arrow"/></Button></div></form></Modal>}
 
-function PaymentReceiptModal({receipt,companyName,language,onClose}:{receipt:PaymentReceiptData;companyName:string;language:Language;onClose:()=>void}){
+function ClientActiveLoansModal({clientName,loans,language,currency,onSelect,onClose}:{clientName:string;loans:Loan[];language:Language;currency:string;onSelect:(loan:Loan)=>void;onClose:()=>void}){
+  const tr=(key:Word)=>tx(language,key);
+  return <Modal title={`${tr('activeLoans')} · ${clientName}`} onClose={onClose} wide>
+    <div className="form-layout">
+      <p className="subtle-copy">{language==='es'?'Selecciona el préstamo al que deseas registrarle un pago:':language==='fr'?'Sélectionnez le prêt pour enregistrer un paiement :':'Select the loan to record a payment:'}</p>
+      <div className="client-active-loans-list">
+        {loans.map(loan=>(
+          <div className="client-active-loan-item" key={loan.id}>
+            <div>
+              <b>#{loan.id} · {productName(loan.product,language)}</b>
+              <small>{tr('currentRate')}: {loan.monthlyRate}% · {tr('due')}: {date(loan.firstDueDate,language)} · {tr('accrued')}: {money(loan.incomePending,currency,language)}</small>
+            </div>
+            <strong>{money(loan.principal_outstanding,currency,language)}</strong>
+            <Button kind="primary" onClick={()=>onSelect(loan)}>{tr('registerPayment')} <Icon name="arrow"/></Button>
+          </div>
+        ))}
+      </div>
+      <div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button></div>
+    </div>
+  </Modal>;
+}
+
+function PaymentReceiptModal({receipt,companyName,language,onSelectLoanForPayment,onClose}:{receipt:PaymentReceiptData;companyName:string;language:Language;onSelectLoanForPayment?:(loan:Loan)=>void;onClose:()=>void}){
   const tr=(key:Word)=>tx(language,key);
   const [copied,setCopied]=useState(false);
+  const [clientLoans,setClientLoans]=useState<Loan[]>([]);
+  const [loadingLoans,setLoadingLoans]=useState(Boolean(onSelectLoanForPayment && receipt.clientId));
+  useEffect(()=>{
+    if(!onSelectLoanForPayment||!receipt.clientId){setClientLoans([]);setLoadingLoans(false);return;}
+    let alive=true;
+    setLoadingLoans(true);
+    api<ClientProfile>(`/api/clients/${receipt.clientId}`).then(profile=>{
+      if(alive)setClientLoans(profile.loans.filter(item=>item.status==='active'));
+    }).catch(()=>{
+      if(alive)setClientLoans([]);
+    }).finally(()=>{
+      if(alive)setLoadingLoans(false);
+    });
+    return()=>{alive=false;};
+  },[receipt.clientId,receipt.id,onSelectLoanForPayment]);
   const breakdown=receipt.breakdown??{capital:'0.00',currentInterest:'0.00',lateInterest:'0.00',penalty:'0.00'};
   const shareText=`🧾 *COMPROBANTE DE PAGO*
 🏛️ *${companyName}*
@@ -415,36 +463,50 @@ function PaymentReceiptModal({receipt,companyName,language,onClose}:{receipt:Pay
     window.open(url,'_blank');
   };
 
-  return <Modal title={tr('paymentReceipt')} onClose={onClose}><div className="receipt-container"><div className="receipt-ticket" id="printable-receipt"><div className="receipt-header"><span className="receipt-company">{companyName}</span><strong className="receipt-title">{tr('paymentReceipt')}</strong><small className="receipt-meta">{tr('receiptFolio')}{receipt.id} · {receipt.paidAt}</small></div><div className="receipt-divider"/><div className="receipt-section"><div className="receipt-row"><span>{tr('client')}</span><b>{receipt.clientName}</b></div>{receipt.clientDocument&&<div className="receipt-row"><span>{tr('document')}</span><span>{receipt.clientDocument}</span></div>}<div className="receipt-row"><span>{tr('loan')}</span><b>#{receipt.loanId}</b></div></div><div className="receipt-divider"/><div className="receipt-amount-block"><small>{tr('amount')}</small><strong className="receipt-big-amount">{money(receipt.amount,receipt.currency,language)}</strong><span className="receipt-method">{paymentMethodText(receipt.paymentMethod,language)}{receipt.reference?` · ${receipt.reference}`:''}</span></div>{(receipt.payoffDetails||receipt.description)&&<><div className="receipt-divider dashed"/><div className="receipt-section receipt-payoff-info"><span className="receipt-subtitle">{language==='es'?'Condición de liquidación':'Payoff condition'}</span>{receipt.payoffDetails?<> <div className="receipt-row"><span>{language==='es'?'Interés de ciclo':'Cycle interest'}</span><b>{receipt.payoffDetails.optionLabel}</b></div><p className="receipt-payoff-note">{receipt.payoffDetails.explanation}</p></>:<p className="receipt-payoff-note">{receipt.description}</p>}</div></>}<div className="receipt-divider dashed"/><div className="receipt-section receipt-breakdown"><span className="receipt-subtitle">{tr('allocation')}</span><div className="receipt-row"><span>{tr('principal')}</span><span>{money(breakdown.capital,receipt.currency,language)}</span></div><div className="receipt-row"><span>{tr('interestCurrent')}</span><span>{money(breakdown.currentInterest,receipt.currency,language)}</span></div>{Number(breakdown.lateInterest)>0&&<div className="receipt-row"><span>{tr('lateInterest')}</span><span>{money(breakdown.lateInterest,receipt.currency,language)}</span></div>}{Number(breakdown.penalty)>0&&<div className="receipt-row"><span>{tr('penalty')}</span><span>{money(breakdown.penalty,receipt.currency,language)}</span></div>}</div><div className="receipt-divider"/><div className="receipt-section"><div className="receipt-row highlight"><span>{tr('balance')}</span><b>{money(receipt.remainingBalance,receipt.currency,language)}</b></div><div className="receipt-row"><span>{tr('receivedBy')}</span><span>{receipt.receivedBy}</span></div></div><div className="receipt-footer"><p>¡Gracias por su pago!</p></div></div><div className="receipt-actions-grid"><Button kind="primary" onClick={sendWhatsApp}>💬 {tr('shareWhatsApp')}</Button><Button onClick={()=>window.print()}>🖨️ {tr('printReceipt')}</Button><Button kind="quiet" onClick={copyToClipboard}>{copied?`✓ ${tr('receiptCopied')}`:`📋 ${tr('copyReceipt')}`}</Button></div><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button></div></div></Modal>;
+  const showClientLoans = Boolean(onSelectLoanForPayment && receipt.clientId);
+  const clientLoansPanel = showClientLoans && (
+    <aside className="client-followup-panel">
+      <div className="section-title">
+        <div>
+          <span className="page-eyebrow">{language==='es'?'SEGUIR COBRANDO':language==='fr'?'CONTINUER L’ENCAISSEMENT':'CONTINUE COLLECTING'}</span>
+          <h3>{language==='es'?'Préstamos activos del cliente':language==='fr'?'Prêts actifs du client':'Client active loans'} <small>({clientLoans.length})</small></h3>
+        </div>
+      </div>
+      {loadingLoans ? (
+        <div className="page-loading">{tr('loading')}</div>
+      ) : clientLoans.length ? (
+        <div className="client-active-loans-list">
+          {clientLoans.map(loan=>(
+            <div className="client-active-loan-item" key={loan.id}>
+              <div>
+                <b>#{loan.id} · {productName(loan.product,language)}</b>
+                <small>{tr('due')}: {date(loan.firstDueDate,language)} · {tr('accrued')}: {money(loan.incomePending,receipt.currency,language)}</small>
+              </div>
+              <strong>{money(loan.principal_outstanding,receipt.currency,language)}</strong>
+              <Button kind="primary" onClick={()=>onSelectLoanForPayment?.(loan)}>{tr('registerPayment')} <Icon name="arrow"/></Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="subtle-copy">{language==='es'?'Este cliente no tiene más préstamos activos.':language==='fr'?'Ce client n’a plus de prêts actifs.':'This client has no remaining active loans.'}</p>
+      )}
+    </aside>
+  );
+
+  return <Modal title={tr('paymentReceipt')} onClose={onClose} wide={showClientLoans}><div className={showClientLoans?'receipt-followup-layout':'receipt-container'}><div className="receipt-container"><div className="receipt-ticket" id="printable-receipt"><div className="receipt-header"><span className="receipt-company">{companyName}</span><strong className="receipt-title">{tr('paymentReceipt')}</strong><small className="receipt-meta">{tr('receiptFolio')}{receipt.id} · {receipt.paidAt}</small></div><div className="receipt-divider"/><div className="receipt-section"><div className="receipt-row"><span>{tr('client')}</span><b>{receipt.clientName}</b></div>{receipt.clientDocument&&<div className="receipt-row"><span>{tr('document')}</span><span>{receipt.clientDocument}</span></div>}<div className="receipt-row"><span>{tr('loan')}</span><b>#{receipt.loanId}</b></div></div><div className="receipt-divider"/><div className="receipt-amount-block"><small>{tr('amount')}</small><strong className="receipt-big-amount">{money(receipt.amount,receipt.currency,language)}</strong><span className="receipt-method">{paymentMethodText(receipt.paymentMethod,language)}{receipt.reference?` · ${receipt.reference}`:''}</span></div>{(receipt.payoffDetails||receipt.description)&&<><div className="receipt-divider dashed"/><div className="receipt-section receipt-payoff-info"><span className="receipt-subtitle">{language==='es'?'Condición de liquidación':'Payoff condition'}</span>{receipt.payoffDetails?<> <div className="receipt-row"><span>{language==='es'?'Interés de ciclo':'Cycle interest'}</span><b>{receipt.payoffDetails.optionLabel}</b></div><p className="receipt-payoff-note">{receipt.payoffDetails.explanation}</p></>:<p className="receipt-payoff-note">{receipt.description}</p>}</div></>}<div className="receipt-divider dashed"/><div className="receipt-section receipt-breakdown"><span className="receipt-subtitle">{tr('allocation')}</span><div className="receipt-row"><span>{tr('principal')}</span><span>{money(breakdown.capital,receipt.currency,language)}</span></div><div className="receipt-row"><span>{tr('interestCurrent')}</span><span>{money(breakdown.currentInterest,receipt.currency,language)}</span></div>{Number(breakdown.lateInterest)>0&&<div className="receipt-row"><span>{tr('lateInterest')}</span><span>{money(breakdown.lateInterest,receipt.currency,language)}</span></div>}{Number(breakdown.penalty)>0&&<div className="receipt-row"><span>{tr('penalty')}</span><span>{money(breakdown.penalty,receipt.currency,language)}</span></div>}</div><div className="receipt-divider"/><div className="receipt-section"><div className="receipt-row highlight"><span>{tr('balance')}</span><b>{money(receipt.remainingBalance,receipt.currency,language)}</b></div><div className="receipt-row"><span>{tr('receivedBy')}</span><span>{receipt.receivedBy}</span></div></div><div className="receipt-footer"><p>¡Gracias por su pago!</p></div></div><div className="receipt-actions-grid"><Button kind="primary" onClick={sendWhatsApp}>💬 {tr('shareWhatsApp')}</Button><Button onClick={()=>window.print()}>🖨️ {tr('printReceipt')}</Button><Button kind="quiet" onClick={copyToClipboard}>{copied?`✓ ${tr('receiptCopied')}`:`📋 ${tr('copyReceipt')}`}</Button></div>{!showClientLoans&&<div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button></div>}</div>{clientLoansPanel&&<div className="receipt-followup-side">{clientLoansPanel}<div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button></div></div>}</div></Modal>;
 }
 
 function LoanProfile({loan:listed,language,currency,role,companyName,onClose,onError,onChanged}:{loan:Loan;language:Language;currency:string;role:SessionUser['role'];companyName?:string;onClose:()=>void;onError:(message:string)=>void;onChanged:()=>void}){const tr=(key:Word)=>tx(language,key);const[data,setData]=useState<LoanDetail|null>(null);const[error,setError]=useState('');const[busy,setBusy]=useState(false);const[editing,setEditing]=useState(false);const[cancelling,setCancelling]=useState(false);const[reasonTarget,setReasonTarget]=useState<{path:string;title:string}|null>(null);const[installmentTab,setInstallmentTab]=useState<'pending'|'paid'|'all'>('pending');const[viewingReceipt,setViewingReceipt]=useState<PaymentReceiptData|null>(null);useEffect(()=>{api<LoanDetail>(`/api/loans/${listed.id}`).then(setData).catch(error=>{const text=errorText(error,tr('error'));setError(text);onError(text);});},[listed.id,language,onError]);if(!data)return <Modal title={tr('loanDetails')} onClose={onClose} wide><div className="page-loading">{error||tr('loading')}</div></Modal>;const current=data.loan;const periodic=current.product!=='traditional';const cycle=data.installments.find(item=>item.status!=='paid'&&item.status!=='waived');const accrued=cycle?Number(cycle.interestAccrued??0):0;const goal=cycle?Number(cycle.interestTarget??0):0;const remaining=Math.max(0,goal-accrued);const daily=cycle&&Number(cycle.daysInCycle)>0?Math.max(0,goal-Number(cycle.interestPaid))/Number(cycle.daysInCycle):0;const action=async(path:string,payload:Record<string,string>)=>{setBusy(true);setError('');try{await api(`/api/loans/${current.id}/${path}`,{method:'POST',body:JSON.stringify(payload)});const result=await api<LoanDetail>(`/api/loans/${current.id}`);setData(result);onChanged();return true;}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);return false;}finally{setBusy(false);}};const pendingInstallments=data.installments.filter(item=>item.status!=='paid'&&item.status!=='waived');const paidInstallments=data.installments.filter(item=>item.status==='paid');const displayedInstallments=installmentTab==='pending'?pendingInstallments:installmentTab==='paid'?paidInstallments:data.installments;return <Modal title={`${tr('loanDetails')} · #${current.id}`} onClose={onClose} wide><div className="loan-profile"><div className="loan-profile-hero"><div><span className={`state-tag state-${current.status==='active'?'active':current.status==='paused'?'paused':'muted'}`}>{tr(current.status as Word)}</span><h3>{current.firstName} {current.lastName}</h3><p>{current.documentType} · {current.documentNumber} · {productName(current.product,language)}</p></div><strong>{money(current.principalOutstanding,currency,language)}<small>{tr('balance')}</small></strong></div><div className="loan-profile-stats"><Fact label={tr('principal')} value={money(current.principal,currency,language)}/><Fact label={tr('currentRate')} value={`${current.monthlyRate}%`}/><Fact label={tr('totalPaid')} value={money(data.totalPaid,currency,language)}/><Fact label={tr('grace')} value={`${current.graceDays} ${language==='es'?'días':'days'}`}/><Fact label={tr('due')} value={date(current.firstDueDate,language)}/><Fact label={tr('openInstallments')} value={String(pendingInstallments.length)}/></div>{role!=='collector'&&current.product==='traditional'&&current.status==='active'&&current.firstDueDate>todayInBusinessTimezone()&&data.payments.length===0&&<Button kind="quiet" disabled={busy} onClick={()=>setEditing(true)}>{language==='es'?'Editar antes del vencimiento':language==='fr'?'Modifier avant échéance':'Edit before due date'}</Button>}{role!=='collector'&&['active','paused'].includes(current.status)&&data.payments.length===0&&data.installments.every(item=>item.dueDate>todayInBusinessTimezone())&&<Button kind="quiet" onClick={()=>setCancelling(true)}>{language==='es'?'Anular préstamo':language==='fr'?'Annuler le prêt':'Cancel loan'}</Button>}{periodic&&<section className="daily-counter"><div className="daily-counter-head"><span className="counter-glyph"><Icon name="clock"/></span><div><span className="page-eyebrow">{tr('endCycle')}</span><h3>{tr('dailyCounter')}</h3></div><strong>{money(accrued,currency,language)}</strong></div><div className="counter-track"><i style={{width:`${goal>0?Math.min(100,accrued/goal*100):0}%`}}/></div><div className="counter-metrics"><Fact label={tr('cycleGoal')} value={money(goal,currency,language)}/><Fact label={tr('cycleLeft')} value={money(remaining,currency,language)}/><Fact label={tr('estimatedDaily')} value={`${money(daily,currency,language)} / ${language==='es'?'día':language==='fr'?'jour':'day'}`}/></div><p>El acumulado se lee de MySQL. La referencia diaria muestra el interés pendiente dividido entre los días reales del ciclo.</p></section>}<section><div className="section-title"><div><span className="page-eyebrow">CALENDARIO DEL CRÉDITO</span><h2>{tr('installments')} <small>({data.installments.length})</small></h2></div></div><div className="installment-tabs"><button type="button" className={installmentTab==='pending'?'selected':''} onClick={()=>setInstallmentTab('pending')}>{tr('pendingTab')} <b>({pendingInstallments.length})</b></button><button type="button" className={installmentTab==='paid'?'selected':''} onClick={()=>setInstallmentTab('paid')}>{tr('paidTab')} <b>({paidInstallments.length})</b></button><button type="button" className={installmentTab==='all'?'selected':''} onClick={()=>setInstallmentTab('all')}>{tr('allTab')} <b>({data.installments.length})</b></button></div>{displayedInstallments.length?<div className="installment-list">{displayedInstallments.map(item=><article className={`installment-row ${item.status==='paid'?'installment-paid':item.status==='overdue'?'installment-overdue':''}`} key={item.id}><div className="installment-row-head"><span className={`state-tag ${item.status==='paid'?'state-active':item.status==='overdue'?'state-danger':'state-muted'}`}>{item.status==='paid'?'✓ ':''}{installmentStatusText(item.status,language)}</span><b>#{item.number} · {date(item.dueDate,language)}</b><strong>{money(Number(item.principalDue)+Number(item.interestTarget)+Number(item.lateAccrued)+Number(item.penaltyAccrued),currency,language)}</strong></div><div className="installment-components"><Fact label={tr('principal')} value={`${money(item.principalPaid,currency,language)} / ${money(item.principalDue,currency,language)}`}/><Fact label={tr('interest')} value={`${money(item.interestPaid,currency,language)} / ${money(item.interestAccrued,currency,language)}`}/><Fact label={tr('lateInterest')} value={money(item.lateAccrued,currency,language)}/><Fact label={tr('penalty')} value={money(item.penaltyAccrued,currency,language)}/></div>{role!=='collector'&&item.status==='overdue'&&<Button kind="quiet" onClick={()=>setReasonTarget({path:`installments/${item.id}/waive`,title:tr('condone')})}>{tr('condone')}</Button>}</article>)}</div>:<div className="empty-tab-notice"><small>{installmentTab==='paid'?(language==='es'?'No hay cuotas pagadas todavía.':'No paid installments yet.'):(language==='es'?'¡Todas las cuotas están al día!':'All installments up to date!')}</small></div>}</section><section><div className="section-title"><div><span className="page-eyebrow">REGISTRO</span><h2>{tr('payments')} <small>({data.payments.length})</small></h2></div></div>{data.payments.length?<div className="payment-history-list">{data.payments.map(payment=><div className="payment-history-row" key={payment.id}><div><b>{money(payment.amount,currency,language)}</b><small>{payment.paidAt} · {paymentMethodText(payment.paymentMethod,language)} · {payment.receivedBy}</small></div><div className="payment-history-actions"><span>#{payment.id}</span><Button kind="quiet" onClick={()=>setViewingReceipt({id:payment.id,loanId:String(current.id),clientName:`${current.firstName} ${current.lastName}`,clientPhone:current.phone,clientDocument:`${current.documentType}: ${current.documentNumber}`,product:current.product,amount:payment.amount,currency,status:'posted',paymentMethod:payment.paymentMethod,reference:payment.reference,paidAt:payment.paidAt,receivedBy:payment.receivedBy,remainingBalance:current.principalOutstanding,description:payment.description,breakdown:payment.breakdown})}>🧾 {tr('viewReceipt')}</Button></div></div>)}</div>:<p className="subtle-copy">{msg(language,'noPaymentHistory')}</p>}</section>{role!=='collector'&&current.product==='traditional'&&(current.status==='active'||current.status==='paused')&&<div className="action-strip">{current.status==='active'?<Button disabled={busy} onClick={()=>setReasonTarget({path:'pause',title:tr('pause')})}>{tr('pause')}</Button>:<Button disabled={busy} onClick={()=>setReasonTarget({path:'resume',title:tr('resume')})}>{tr('resume')}</Button>}<span>{language==='es'?'La pausa requiere todas las cuotas pendientes vencidas.':language==='fr'?'La pause exige que toutes les échéances soient échues.':'Pausing requires all pending installments to be overdue.'}</span></div>}<FormError>{error}</FormError></div>{editing&&<LoanEditDialog loan={current} language={language} onClose={()=>setEditing(false)} onError={onError} onSaved={()=>{setEditing(false);void api<LoanDetail>(`/api/loans/${current.id}`).then(setData);onChanged();}}/>}{reasonTarget&&<ReasonDialog title={reasonTarget.title} language={language} onClose={()=>setReasonTarget(null)} onSubmit={reason=>action(reasonTarget.path,{reason})}/ >}{cancelling&&<CancelLoanDialog loanId={current.id} currency={currency} principal={current.principalOutstanding} language={language} onClose={()=>setCancelling(false)} onCancelled={()=>{setCancelling(false);onChanged();onClose();}}/>}{viewingReceipt&&<PaymentReceiptModal receipt={viewingReceipt} companyName={companyName??'Bankindon'} language={language} onClose={()=>setViewingReceipt(null)}/>}</Modal>}
 
-function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{language:Language;currency:string;companyName?:string;query:string;onError:(message:string)=>void;onChanged:()=>void}){
+function PaymentModal({loan,language,currency,onClose,onCompleted}:{loan:Loan;language:Language;currency:string;onClose:()=>void;onCompleted:(receipt:PaymentReceiptData)=>void}){
   const tr=(key:Word)=>tx(language,key);
-  const[loans,setLoans]=useState<Loan[]>([]);
-  const[search,setSearch]=useState(query);
-  const[selected,setSelected]=useState<Loan|null>(null);
   const[preview,setPreview]=useState<Record<string,unknown>|null>(null);
   const[mode,setMode]=useState<'amount'|'installments'|'payoff'|'capital'>('amount');
   const[payoffOption,setPayoffOption]=useState<CurrentCycleInterestOption>('exact_days');
   const[error,setError]=useState('');
   const[busy,setBusy]=useState(false);
-  const[completedReceipt,setCompletedReceipt]=useState<PaymentReceiptData|null>(null);
 
-  const reload=useCallback(async()=>{
-    try{
-      const result=await api<{items:Loan[]}>(`/api/loans?status=active&search=${encodeURIComponent(search)}&limit=100`);
-      setLoans(result.items);
-    }catch(error){
-      onError(errorText(error,tr('error')));
-    }
-  },[search,language,onError]);
-
-  useEffect(()=>{void reload();},[reload]);
-  useEffect(()=>setSearch(query),[query]);
-
-  const fetchPreviewFor=useCallback(async(loan:Loan,targetMode:string,opt:CurrentCycleInterestOption,amountVal?:string,countVal?:number)=>{
+  const fetchPreviewFor=useCallback(async(targetMode:string,opt:CurrentCycleInterestOption,amountVal?:string,countVal?:number)=>{
     setBusy(true);
     setError('');
     const body={
@@ -463,34 +525,23 @@ function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{l
     }finally{
       setBusy(false);
     }
-  },[language,tr]);
-
-  const openPaymentModal=(loan:Loan)=>{
-    setSelected(loan);
-    setPreview(null);
-    setMode('amount');
-    setPayoffOption('exact_days');
-    setError('');
-  };
+  },[loan.id,loan.product,language,tr]);
 
   const handleModeChange=async(newMode:'amount'|'installments'|'payoff'|'capital')=>{
     setMode(newMode);
     setPreview(null);
-    if(newMode==='payoff'&&selected){
-      await fetchPreviewFor(selected,'payoff',payoffOption);
+    if(newMode==='payoff'){
+      await fetchPreviewFor('payoff',payoffOption);
     }
   };
 
   const handlePayoffOptionSelect=async(opt:CurrentCycleInterestOption)=>{
     setPayoffOption(opt);
-    if(selected){
-      await fetchPreviewFor(selected,'payoff',opt);
-    }
+    await fetchPreviewFor('payoff',opt);
   };
 
   const submit=async(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
-    if(!selected)return;
     setBusy(true);
     setError('');
     const form=new FormData(event.currentTarget);
@@ -499,32 +550,165 @@ function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{l
       mode:formMode,
       amount:(formMode==='amount'||formMode==='capital')?String(form.get('amount')):undefined,
       installmentCount:formMode==='installments'?Number(form.get('installmentCount')):undefined,
-      currentCycleInterestOption:formMode==='payoff'&&selected.product!=='traditional'?payoffOption:undefined,
+      currentCycleInterestOption:formMode==='payoff'&&loan.product!=='traditional'?payoffOption:undefined,
       paymentMethod:String(form.get('paymentMethod')),
       reference:String(form.get('reference')??'')
     };
     try{
       if(!preview){
-        const res=await api<Record<string,unknown>>(`/api/loans/${selected.id}/payments/preview`,{method:'POST',body:JSON.stringify(body)});
+        const res=await api<Record<string,unknown>>(`/api/loans/${loan.id}/payments/preview`,{method:'POST',body:JSON.stringify(body)});
         setPreview(res);
         return;
       }
-      const res=await api<PaymentReceiptData>(`/api/loans/${selected.id}/payments`,{
+      const res=await api<PaymentReceiptData>(`/api/loans/${loan.id}/payments`,{
         method:'POST',
         headers:{'Idempotency-Key':crypto.randomUUID()},
         body:JSON.stringify(body)
       });
-      setSelected(null);
-      setPreview(null);
-      setCompletedReceipt(res);
-      await reload();
-      onChanged();
+      onCompleted(res);
     }catch(error){
       setError(errorText(error,tr('error')));
     }finally{
       setBusy(false);
     }
   };
+
+  return <Modal title={`${tr('registerPayment')} · ${loan.firstName} ${loan.lastName}`} onClose={onClose}>
+    <form className="form-layout" onSubmit={submit} onChange={()=>{ if(mode!=='payoff') setPreview(null); }}>
+      <div className="payee-strip">
+        <span className="client-avatar-large">{initials(`${loan.firstName} ${loan.lastName}`)}</span>
+        <div>
+          <b>#{loan.id} · {productName(loan.product,language)}</b>
+          <small>{tr('balance')}: {money(loan.principal_outstanding,currency,language)}</small>
+        </div>
+      </div>
+
+      <SelectField label={tr('payMode')} name="mode" value={mode} onChange={event=>void handleModeChange(event.target.value as 'amount'|'installments'|'payoff'|'capital')}>
+        <option value="amount">{tr('byAmount')}</option>
+        {loan.product!=='traditional'&&<option value="capital">{tr('capitalReduction')}</option>}
+        <option value="installments">{tr('byInstallments')}</option>
+        <option value="payoff">{tr('payoff')}</option>
+      </SelectField>
+
+      {(mode==='amount'||mode==='capital') && (
+        <Field label={tr('amount')} name="amount" type="number" min="0.01" step="0.01" required help={mode==='capital'?(language==='es'?'Cubre primero cuotas ya vencidas o del día y aplica el resto directo al capital.':language==='fr'?'Couvre d’abord les échéances échues puis applique le reste directement au capital.':'Covers due/overdue installments first and applies the rest directly to principal.'):undefined}/>
+      )}
+
+      {mode==='installments' && (
+        <Field label={tr('installmentCount')} name="installmentCount" type="number" min="1" step="1" required/>
+      )}
+
+      {mode==='payoff' && loan.product!=='traditional' && (
+        <div className="payoff-selector-card">
+          <div className="payoff-selector-header">
+            <span className="payoff-selector-eyebrow">
+              {language==='es'?'Liquidación · Interés del ciclo en curso':'Payoff · Current cycle interest'}
+            </span>
+            <h4>{language==='es'?'Opciones para el interés flotante':'Floating interest options'}</h4>
+            <p>
+              {language==='es'
+                ?'Se liquidará primero la mora y los intereses vencidos. Para los días transcurridos del ciclo en curso, elige la opción deseada:'
+                :'Overdue fees and interest are covered first. Select how to compute current cycle interest:'}
+            </p>
+          </div>
+          <div className="payoff-options-grid">
+            {preview?.payoffOptions ? (
+              (preview.payoffOptions as PayoffOptionsData).options.map(item => (
+                <label
+                  key={item.key}
+                  className={`payoff-option-box ${payoffOption===item.key?'selected':''} ${!item.available?'disabled':''}`}
+                >
+                  <input
+                    type="radio"
+                    name="payoffOptionChoice"
+                    value={item.key}
+                    checked={payoffOption===item.key}
+                    disabled={!item.available}
+                    onChange={()=>void handlePayoffOptionSelect(item.key)}
+                  />
+                  <div className="payoff-option-content">
+                    <div className="payoff-option-top">
+                      <strong>{item.label}</strong>
+                      <b className="payoff-option-interest">{money(item.interestAmount,currency,language)}</b>
+                    </div>
+                    <div className="payoff-option-bottom">
+                      <span>{language==='es'?'Total a pagar:':'Total due:'} <b>{money(item.totalAmount,currency,language)}</b></span>
+                      {!item.available && (
+                        <small className="payoff-disabled-reason">
+                          {item.reasonIfNotAvailable ?? (language==='es'?'Solo disponible si ≤ 20 días':'Only available if ≤ 20 days')}
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                </label>
+              ))
+            ) : (
+              <div className="payoff-loading-options">
+                <small>{language==='es'?'Calculando opciones de liquidación…':'Calculating payoff options…'}</small>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <SelectField label={tr('method')} name="paymentMethod" defaultValue="cash">
+        <option value="cash">{tr('cashMethod')}</option>
+        <option value="bank_transfer">{tr('transfer')}</option>
+        <option value="card">{tr('card')}</option>
+        <option value="check">{tr('check')}</option>
+        <option value="other">{tr('other')}</option>
+      </SelectField>
+
+      <Field label={tr('reference')} name="reference"/>
+
+      {preview && (
+        <div className="simulation-panel">
+          <strong>{tr('allocation')}</strong>
+          <div className="simulation-stats">
+            <Fact label={tr('amount')} value={money(String(preview.amount),currency,language)}/>
+            <Fact label={tr('remaining')} value={money(String(preview.remainingBalance),currency,language)}/>
+          </div>
+          {Array.isArray(preview.allocations) && (preview.allocations as Array<Record<string,unknown>>).map((part,index)=>(
+            <div className="allocation-row" key={index}>
+              <span>
+                {tr(part.component==='current_interest'?'interestCurrent':part.component==='late_interest'?'lateInterest':part.component==='penalty'?'penalty':'principal')} {part.installmentNumber?`· #${String(part.installmentNumber)}`:''}
+              </span>
+              <b>{money(String(part.amount),currency,language)}</b>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <FormError>{error}</FormError>
+
+      <div className="modal-actions">
+        <Button onClick={onClose}>{tr('cancel')}</Button>
+        <Button kind="primary" type="submit" disabled={busy}>
+          {busy ? tr('loading') : preview ? tr('confirmPayment') : tr('preview')} <Icon name="arrow"/>
+        </Button>
+      </div>
+    </form>
+  </Modal>;
+}
+
+function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{language:Language;currency:string;companyName?:string;query:string;onError:(message:string)=>void;onChanged:()=>void}){
+  const tr=(key:Word)=>tx(language,key);
+  const[loans,setLoans]=useState<Loan[]>([]);
+  const[search,setSearch]=useState(query);
+  const[selected,setSelected]=useState<Loan|null>(null);
+  const[completedReceipt,setCompletedReceipt]=useState<PaymentReceiptData|null>(null);
+
+  const reload=useCallback(async()=>{
+    try{
+      const result=await api<{items:Loan[]}>(`/api/loans?status=active&search=${encodeURIComponent(search)}&limit=100`);
+      setLoans(result.items);
+    }catch(error){
+      onError(errorText(error,tr('error')));
+    }
+  },[search,language,onError]);
+
+  useEffect(()=>{void reload();},[reload]);
+  useEffect(()=>setSearch(query),[query]);
 
   return <div className="page-content">
     <PageHeading eyebrow="OPERACIONES · COBRO" title={msg(language,'navPayments')} description={msg(language,'paymentIntro')}/>
@@ -552,7 +736,7 @@ function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{l
                 <b>{money(loan.principal_outstanding,currency,language)}</b>
                 <small>{tr('balance')}</small>
               </div>
-              <Button onClick={()=>openPaymentModal(loan)}>
+              <Button onClick={()=>setSelected(loan)}>
                 {tr('registerPayment')} <Icon name="arrow"/>
               </Button>
             </div>
@@ -564,122 +748,18 @@ function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{l
     </Card>
 
     {selected && (
-      <Modal title={`${tr('registerPayment')} · ${selected.firstName} ${selected.lastName}`} onClose={()=>setSelected(null)}>
-        <form className="form-layout" onSubmit={submit} onChange={()=>{ if(mode!=='payoff') setPreview(null); }}>
-          <div className="payee-strip">
-            <span className="client-avatar-large">{initials(`${selected.firstName} ${selected.lastName}`)}</span>
-            <div>
-              <b>#{selected.id} · {productName(selected.product,language)}</b>
-              <small>{tr('balance')}: {money(selected.principal_outstanding,currency,language)}</small>
-            </div>
-          </div>
-
-          <SelectField label={tr('payMode')} name="mode" value={mode} onChange={event=>void handleModeChange(event.target.value as 'amount'|'installments'|'payoff'|'capital')}>
-            <option value="amount">{tr('byAmount')}</option>
-            {selected.product!=='traditional'&&<option value="capital">{tr('capitalReduction')}</option>}
-            <option value="installments">{tr('byInstallments')}</option>
-            <option value="payoff">{tr('payoff')}</option>
-          </SelectField>
-
-          {(mode==='amount'||mode==='capital') && (
-            <Field label={tr('amount')} name="amount" type="number" min="0.01" step="0.01" required help={mode==='capital'?(language==='es'?'Cubre primero cuotas ya vencidas o del día y aplica el resto directo al capital.':language==='fr'?'Couvre d’abord les échéances échues puis applique le reste directement au capital.':'Covers due/overdue installments first and applies the rest directly to principal.'):undefined}/>
-          )}
-
-          {mode==='installments' && (
-            <Field label={tr('installmentCount')} name="installmentCount" type="number" min="1" step="1" required/>
-          )}
-
-          {mode==='payoff' && selected.product!=='traditional' && (
-            <div className="payoff-selector-card">
-              <div className="payoff-selector-header">
-                <span className="payoff-selector-eyebrow">
-                  {language==='es'?'Liquidación · Interés del ciclo en curso':'Payoff · Current cycle interest'}
-                </span>
-                <h4>{language==='es'?'Opciones para el interés flotante':'Floating interest options'}</h4>
-                <p>
-                  {language==='es'
-                    ?'Se liquidará primero la mora y los intereses vencidos. Para los días transcurridos del ciclo en curso, elige la opción deseada:'
-                    :'Overdue fees and interest are covered first. Select how to compute current cycle interest:'}
-                </p>
-              </div>
-              <div className="payoff-options-grid">
-                {preview?.payoffOptions ? (
-                  (preview.payoffOptions as PayoffOptionsData).options.map(item => (
-                    <label
-                      key={item.key}
-                      className={`payoff-option-box ${payoffOption===item.key?'selected':''} ${!item.available?'disabled':''}`}
-                    >
-                      <input
-                        type="radio"
-                        name="payoffOptionChoice"
-                        value={item.key}
-                        checked={payoffOption===item.key}
-                        disabled={!item.available}
-                        onChange={()=>void handlePayoffOptionSelect(item.key)}
-                      />
-                      <div className="payoff-option-content">
-                        <div className="payoff-option-top">
-                          <strong>{item.label}</strong>
-                          <b className="payoff-option-interest">{money(item.interestAmount,currency,language)}</b>
-                        </div>
-                        <div className="payoff-option-bottom">
-                          <span>{language==='es'?'Total a pagar:':'Total due:'} <b>{money(item.totalAmount,currency,language)}</b></span>
-                          {!item.available && (
-                            <small className="payoff-disabled-reason">
-                              {item.reasonIfNotAvailable ?? (language==='es'?'Solo disponible si ≤ 20 días':'Only available if ≤ 20 days')}
-                            </small>
-                          )}
-                        </div>
-                      </div>
-                    </label>
-                  ))
-                ) : (
-                  <div className="payoff-loading-options">
-                    <small>{language==='es'?'Calculando opciones de liquidación…':'Calculating payoff options…'}</small>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          <SelectField label={tr('method')} name="paymentMethod" defaultValue="cash">
-            <option value="cash">{tr('cashMethod')}</option>
-            <option value="bank_transfer">{tr('transfer')}</option>
-            <option value="card">{tr('card')}</option>
-            <option value="check">{tr('check')}</option>
-            <option value="other">{tr('other')}</option>
-          </SelectField>
-
-          <Field label={tr('reference')} name="reference"/>
-
-          {preview && (
-            <div className="simulation-panel">
-              <strong>{tr('allocation')}</strong>
-              <div className="simulation-stats">
-                <Fact label={tr('amount')} value={money(String(preview.amount),currency,language)}/>
-                <Fact label={tr('remaining')} value={money(String(preview.remainingBalance),currency,language)}/>
-              </div>
-              {Array.isArray(preview.allocations) && (preview.allocations as Array<Record<string,unknown>>).map((part,index)=>(
-                <div className="allocation-row" key={index}>
-                  <span>
-                    {tr(part.component==='current_interest'?'interestCurrent':part.component==='late_interest'?'lateInterest':part.component==='penalty'?'penalty':'principal')} {part.installmentNumber?`· #${String(part.installmentNumber)}`:''}
-                  </span>
-                  <b>{money(String(part.amount),currency,language)}</b>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <FormError>{error}</FormError>
-
-          <div className="modal-actions">
-            <Button onClick={()=>setSelected(null)}>{tr('cancel')}</Button>
-            <Button kind="primary" type="submit" disabled={busy}>
-              {busy ? tr('loading') : preview ? tr('confirmPayment') : tr('preview')} <Icon name="arrow"/>
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      <PaymentModal
+        loan={selected}
+        language={language}
+        currency={currency}
+        onClose={()=>setSelected(null)}
+        onCompleted={async receipt=>{
+          setSelected(null);
+          setCompletedReceipt(receipt);
+          await reload();
+          onChanged();
+        }}
+      />
     )}
 
     {completedReceipt && (
@@ -687,6 +767,7 @@ function PaymentsPage({language,currency,companyName,query,onError,onChanged}:{l
         receipt={completedReceipt}
         companyName={companyName??'Bankindon'}
         language={language}
+        onSelectLoanForPayment={nextLoan=>{setCompletedReceipt(null);setSelected(nextLoan);}}
         onClose={()=>setCompletedReceipt(null)}
       />
     )}

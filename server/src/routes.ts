@@ -621,6 +621,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       paymentResponse={
         id:paymentId,
         loanId:String(loan.id),
+        clientId:String(loan.clientId),
         clientName:`${loan.firstName} ${loan.lastName}`,
         clientPhone:String(loan.phone??''),
         clientDocument:`${loan.documentType}: ${loan.documentNumber}`,
