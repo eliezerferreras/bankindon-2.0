@@ -302,11 +302,22 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     } finally { connection.release(); }
   });
 
+  function validateLoanDates(firstDueDate: string, disbursementDate: string | undefined, today: string): string | null {
+    if (!isCalendarDate(firstDueDate)) return 'La fecha de vencimiento no es válida.';
+    if (disbursementDate !== undefined) {
+      if (!isCalendarDate(disbursementDate)) return 'La fecha de desembolso no es válida.';
+      if (disbursementDate > today) return 'La fecha de desembolso no puede ser futura.';
+      if (disbursementDate >= firstDueDate) return 'La fecha de desembolso debe ser anterior al primer vencimiento.';
+      return null;
+    }
+    if (firstDueDate <= today) return 'Si el primer vencimiento es hoy o anterior, indica la fecha de desembolso.';
+    return null;
+  }
+
   app.post('/api/loans/preview', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
     const parsed=loanSchema.safeParse(request.body);
     if(!parsed.success) return reply.code(400).send({error:'Completa las condiciones del préstamo para simularlo.'});
     const data=parsed.data;
-    if(!isCalendarDate(data.firstDueDate)) return reply.code(400).send({error:'La fecha de vencimiento no es válida.'});
     if(data.product==='traditional'&&!data.installmentCount) return reply.code(400).send({error:'Indica cuántas cuotas tendrá el préstamo tradicional.'});
     const principal=toCents(data.principal);const rate=rateToUnits(data.monthlyRate);
     if(principal<=0n||rate<=0n) return reply.code(400).send({error:'El capital y la tasa deben ser mayores que cero.'});
@@ -314,11 +325,13 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const settings=(settingsRows as Array<{timezone:string;currency:string}>)[0];
     if(!settings) return reply.code(409).send({error:'Primero configura la empresa.'});
     const today=businessDate(settings.timezone);
-    if(data.firstDueDate<=today) return reply.code(400).send({error:'La primera fecha de vencimiento debe ser posterior a hoy.'});
+    const dateError=validateLoanDates(data.firstDueDate,data.disbursementDate,today);
+    if(dateError) return reply.code(400).send({error:dateError});
+    const startDate=data.disbursementDate??today;
     const frequency:Frequency=data.product==='traditional'?data.frequency??'month':'month';
     const schedule=data.product==='traditional'
-      ?buildTraditionalSchedule(principal,rate,data.installmentCount!,frequency,data.firstDueDate,today)
-      :[{number:1,periodStart:today,dueDate:data.firstDueDate,principal:'0.00',interest:centsToAmount(calculateMonthlyInterest(principal,rate)),total:centsToAmount(calculateMonthlyInterest(principal,rate))}];
+      ?buildTraditionalSchedule(principal,rate,data.installmentCount!,frequency,data.firstDueDate,startDate)
+      :[{number:1,periodStart:startDate,dueDate:data.firstDueDate,principal:'0.00',interest:centsToAmount(calculateMonthlyInterest(principal,rate)),total:centsToAmount(calculateMonthlyInterest(principal,rate))}];
     const totalPrincipal=schedule.reduce((sum,item)=>sum+toCents(item.principal),0n);
     const totalInterest=schedule.reduce((sum,item)=>sum+toCents(item.interest),0n);
     const total=totalPrincipal+totalInterest;
@@ -336,21 +349,20 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     if (principalCents <= 0n || rateUnits <= 0n) return reply.code(400).send({ error: 'El capital y la tasa deben ser mayores que cero.' });
     if (!isCalendarDate(data.firstDueDate)) return reply.code(400).send({error:'La fecha de vencimiento no es válida.'});
     const connection = await pool.getConnection();
+    let createdLoanId = '';
+    let createdCurrency = '';
     try {
       await connection.beginTransaction();
       const [settingsRows] = await connection.query('SELECT currency,timezone FROM company_settings WHERE id=1 FOR UPDATE');
       const settings = (settingsRows as Array<{currency:string;timezone:string}>)[0];
       if (!settings) throw new Error('Primero configura la empresa.');
       const today = businessDate(settings.timezone);
-      if (data.firstDueDate <= today) {
+      const dateError = validateLoanDates(data.firstDueDate, data.disbursementDate, today);
+      if (dateError) {
         await connection.rollback();
-        return reply.code(400).send({ error: 'La primera fecha de vencimiento debe ser posterior a hoy.' });
+        return reply.code(400).send({ error: dateError });
       }
-      if (data.disbursementDate) {
-        if (!isCalendarDate(data.disbursementDate)) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso no es válida.' }); }
-        if (data.disbursementDate > today) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso no puede ser futura.' }); }
-        if (data.disbursementDate >= data.firstDueDate) { await connection.rollback(); return reply.code(400).send({ error: 'La fecha de desembolso debe ser anterior al primer vencimiento.' }); }
-      }
+      const startDate = data.disbursementDate ?? today;
       const [cashRows] = await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");
       const available = toCents(String((cashRows as Array<{available:string}>)[0].available));
       if (available < principalCents) {
@@ -365,21 +377,28 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const rate = Number(data.monthlyRate).toFixed(5);
       const [loanResult] = await connection.execute("INSERT INTO loans (client_id,product,principal,principal_outstanding,interest_rate,interest_period,installment_count,installment_frequency,due_day,grace_days,late_interest_rate,notes,status,first_due_date,currency,approved_by,created_by) VALUES (?,?,?,?,?,'month',?,?,?,?,?,?,'active',?,?,?,?)", [data.clientId,data.product,centsToAmount(principalCents),centsToAmount(principalCents),rate,data.product==='traditional'?data.installmentCount!:null,data.product==='traditional'?frequency:null,Number(data.firstDueDate.slice(8,10)),data.graceDays,rate,data.notes||null,data.firstDueDate,settings.currency,request.user!.id,request.user!.id]);
       const loanId = String((loanResult as ResultSetHeader).insertId);
+      let createdLoanId = '';
       if (data.product === 'traditional') {
         const count = data.installmentCount!;
-        const schedule=buildTraditionalSchedule(principalCents,rateUnits,count,frequency,data.firstDueDate,today);
+        const schedule=buildTraditionalSchedule(principalCents,rateUnits,count,frequency,data.firstDueDate,startDate);
         for (const installment of schedule) await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,?,?,?,'scheduled')", [loanId,installment.number,installment.periodStart,installment.dueDate,installment.principal,installment.interest,installment.interest]);
       } else {
         const monthlyInterest = calculateMonthlyInterest(principalCents,rateUnits);
-        const periodStart = data.disbursementDate ?? today;
-        await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,0,?,0,'open')", [loanId,1,periodStart,data.firstDueDate,centsToAmount(monthlyInterest)]);
+        await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,0,?,0,'open')", [loanId,1,startDate,data.firstDueDate,centsToAmount(monthlyInterest)]);
       }
       await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('loan_disbursement','out',?,?,'loan',?,?,NOW(),?)", [centsToAmount(principalCents),centsToAmount(principalCents),loanId,`Préstamo #${loanId} otorgado`,request.user!.id]);
       await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)', [request.user!.id,'loan.create','loan',loanId,request.id,JSON.stringify({ clientId:data.clientId,product:data.product,principal:data.principal,monthlyRate:data.monthlyRate,installmentCount:data.installmentCount??null,frequency,firstDueDate:data.firstDueDate,disbursementDate:data.disbursementDate??null,graceDays:data.graceDays,notes:data.notes??'' })]);
       await connection.commit();
-      return reply.code(201).send({ id:loanId,status:'active',product:data.product,principal:data.principal,currency:settings.currency,installments:data.product==='traditional'?data.installmentCount:1 });
+      createdLoanId = loanId;
+      createdCurrency = settings.currency;
     } catch (error) { await connection.rollback(); if ((error as {code?:string}).code==='ER_DUP_ENTRY') return reply.code(409).send({error:'No se pudo guardar el préstamo por una condición duplicada.'}); throw error; }
     finally { connection.release(); }
+    if (createdLoanId) {
+      await runAccrualCycleForLoan(createdLoanId).catch((error: unknown) => {
+        request.log.warn({ err: error, loanId: createdLoanId }, 'No se pudo calcular el devengo inicial tras crear el préstamo.');
+      });
+    }
+    return reply.code(201).send({ id:createdLoanId,status:'active',product:data.product,principal:data.principal,currency:createdCurrency,installments:data.product==='traditional'?data.installmentCount:1 });
   });
 
   app.post('/api/loans/:id/cancel', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
