@@ -1,6 +1,37 @@
 export type Frequency = 'day'|'week'|'fortnight'|'month';
+export type CurrencyCode = 'DOP'|'USD'|'EUR';
+export type ExchangeRateMode = 'loan_per_base'|'base_per_loan';
 const RATE_SCALE = 100_000n;
 const DENOMINATOR = 100n * RATE_SCALE;
+const FX_SCALE = 1_000_000n;
+const CURRENCY_STRENGTH: Record<CurrencyCode, number> = { EUR: 3, USD: 2, DOP: 1 };
+
+export function defaultExchangeRateMode(baseCurrency: CurrencyCode, loanCurrency: CurrencyCode): ExchangeRateMode {
+  return CURRENCY_STRENGTH[baseCurrency] >= CURRENCY_STRENGTH[loanCurrency] ? 'loan_per_base' : 'base_per_loan';
+}
+
+export function exchangeRateToMicros(rate: string | number): bigint {
+  const value = String(rate).trim();
+  if (!/^\d{1,10}(?:\.\d{1,6})?$/.test(value)) throw new Error('Tasa de cambio inválida.');
+  const [whole, fraction = ''] = value.split('.');
+  const micros = BigInt(whole) * FX_SCALE + BigInt((fraction + '000000').slice(0, 6));
+  if (micros <= 0n) throw new Error('La tasa de cambio debe ser mayor que cero.');
+  return micros;
+}
+
+export function microsToExchangeRate(micros: bigint): string {
+  if (micros <= 0n) throw new Error('La tasa de cambio debe ser mayor que cero.');
+  return `${micros / FX_SCALE}.${String(micros % FX_SCALE).padStart(6, '0')}`;
+}
+
+export function convertLoanCentsToBaseCents(loanCents: bigint, rateMicros: bigint, mode: ExchangeRateMode): bigint {
+  if (loanCents === 0n) return 0n;
+  if (rateMicros <= 0n) throw new Error('La tasa de cambio debe ser mayor que cero.');
+  if (mode === 'loan_per_base') {
+    return roundedRatio(loanCents * FX_SCALE, rateMicros);
+  }
+  return roundedRatio(loanCents * rateMicros, FX_SCALE);
+}
 
 export function toCents(input: string | number): bigint {
   const value = String(input).trim();

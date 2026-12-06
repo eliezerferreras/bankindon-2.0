@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import type { ResultSetHeader } from 'mysql2';
 import { pool, pingDatabase } from './db/pool.js';
 import { authenticate, authorize, clearSessionCookieOptions, issueSession, sessionCookieOptions, SESSION_COOKIE, type UserRole } from './auth.js';
-import { businessDate, buildTraditionalSchedule, calculateMonthlyInterest, centsToAmount, dateOnly, dayDifference, isCalendarDate, rateToUnits, toCents, type Frequency } from './finance.js';
+import { businessDate, buildTraditionalSchedule, calculateMonthlyInterest, centsToAmount, convertLoanCentsToBaseCents, dateOnly, dayDifference, defaultExchangeRateMode, exchangeRateToMicros, isCalendarDate, microsToExchangeRate, rateToUnits, toCents, type CurrencyCode, type ExchangeRateMode, type Frequency } from './finance.js';
 import { calculatePeriodicPayoffOptions, planPayment, type CurrentCycleInterestOption, type InstallmentBalance, type PaymentMode } from './payment-plan.js';
 import { runAccrualCycleForLoan } from './accrual.js';
 import { checkLoginThrottle, clearLoginFailures, recordLoginAttempt } from './login-throttle.js';
@@ -22,7 +22,7 @@ const preferenceSchema = z.object({ language: z.enum(['es','en','fr']).optional(
 const isValidTimezone=(value:string)=>{try{new Intl.DateTimeFormat('en-US',{timeZone:value});return true;}catch{return false;}};
 const companySchema = z.object({ companyName: z.string().trim().min(2).max(160), currency: z.enum(['DOP','USD','EUR']), locale: z.enum(['es','en','fr']), timezone: z.string().min(1).max(80).refine(isValidTimezone,'Zona horaria inválida'), graceDaysDefault: z.coerce.number().int().min(0).max(365) });
 const userSchema = z.object({ name: z.string().trim().min(2).max(120), email: z.string().email().max(190), password: z.string().min(12).max(200), role: z.enum(['admin','supervisor','collector']), language: z.enum(['es','en','fr']).default('es') });
-const loanSchema = z.object({ clientId: z.coerce.number().int().positive(), product: z.enum(['traditional','periodic_interest','fixed_periodic_interest']), principal: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/), monthlyRate: z.string().regex(/^\d{1,3}(?:\.\d{1,5})?$/), installmentCount: z.coerce.number().int().min(1).max(120).optional(), frequency: z.enum(['day','week','fortnight','month']).optional(), firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), graceDays: z.coerce.number().int().min(0).max(365), notes: z.string().trim().max(1000).optional(), disbursementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+const loanSchema = z.object({ clientId: z.coerce.number().int().positive(), product: z.enum(['traditional','periodic_interest','fixed_periodic_interest']), principal: z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/), monthlyRate: z.string().regex(/^\d{1,3}(?:\.\d{1,5})?$/), installmentCount: z.coerce.number().int().min(1).max(120).optional(), frequency: z.enum(['day','week','fortnight','month']).optional(), firstDueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), graceDays: z.coerce.number().int().min(0).max(365), notes: z.string().trim().max(1000).optional(), disbursementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), currency: z.enum(['DOP','USD','EUR']).optional(), exchangeRate: z.union([z.string().regex(/^\d{1,10}(?:\.\d{1,6})?$/), z.literal('')]).optional() });
 const paymentPreviewSchema=z.object({mode:z.enum(['amount','installments','payoff','capital']),amount:z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/).optional(),installmentCount:z.coerce.number().int().min(1).max(120).optional(),currentCycleInterestOption:z.enum(['exact_days','fifteen_days','full_month']).optional()}).superRefine((value,context)=>{if((value.mode==='amount'||value.mode==='capital')&&!value.amount)context.addIssue({code:'custom',path:['amount'],message:'Amount is required'});if(value.mode==='installments'&&!value.installmentCount)context.addIssue({code:'custom',path:['installmentCount'],message:'Installment count is required'});});
 const paymentSchema=paymentPreviewSchema.extend({paymentMethod:z.enum(['cash','bank_transfer','card','check','other']),reference:z.string().trim().max(120).optional(),notes:z.string().trim().max(500).optional()});
 const adjustmentSchema=z.object({reason:z.string().trim().min(5).max(500)});
@@ -262,7 +262,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const pattern = `%${query.data.search?.trim() ?? ''}%`;
     const [[countRows],[rows]] = await Promise.all([
       pool.execute("SELECT COUNT(*) AS total FROM loans l JOIN clients c ON c.id=l.client_id WHERE (?='all' OR l.status=?) AND (?='%%' OR CONCAT(c.first_name,' ',c.last_name,' ',c.document_number) LIKE ?)",[status,status,pattern,pattern]),
-      pool.execute("SELECT l.id,l.product,l.principal,l.principal_outstanding,l.interest_rate AS monthlyRate,l.status,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.grace_days AS graceDays,l.currency,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_number AS documentNumber,(SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,(SELECT COALESCE(SUM(i.interest_accrued-i.interest_paid+i.late_interest_accrued+i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS incomePending FROM loans l JOIN clients c ON c.id=l.client_id WHERE (?='all' OR l.status=?) AND (?='%%' OR CONCAT(c.first_name,' ',c.last_name,' ',c.document_number) LIKE ?) ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?", [status,status,pattern,pattern,query.data.limit,query.data.offset]),
+      pool.execute("SELECT l.id,l.product,l.principal,l.principal_outstanding,l.base_principal AS basePrincipal,l.base_principal_outstanding AS basePrincipalOutstanding,l.interest_rate AS monthlyRate,l.status,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.grace_days AS graceDays,l.currency,l.base_currency AS baseCurrency,l.exchange_rate AS exchangeRate,l.exchange_rate_mode AS exchangeRateMode,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_number AS documentNumber,(SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,(SELECT COALESCE(SUM(i.interest_accrued-i.interest_paid+i.late_interest_accrued+i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS incomePending FROM loans l JOIN clients c ON c.id=l.client_id WHERE (?='all' OR l.status=?) AND (?='%%' OR CONCAT(c.first_name,' ',c.last_name,' ',c.document_number) LIKE ?) ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?", [status,status,pattern,pattern,query.data.limit,query.data.offset]),
     ]);
     return { items: rows, total:Number((countRows as Array<{total:number}>)[0]?.total??0) };
   });
@@ -273,13 +273,13 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     await runAccrualCycleForLoan(String(params.data.id));
     const connection=await pool.getConnection();
     try {
-      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.principal,l.principal_outstanding AS principalOutstanding,l.interest_rate AS monthlyRate,l.interest_period AS interestPeriod,l.installment_count AS installmentCount,l.installment_frequency AS frequency,l.grace_days AS graceDays,l.status,l.first_due_date AS firstDueDate,l.due_day AS dueDay,l.paused_days AS pausedDays,l.notes,l.currency,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_type AS documentType,c.document_number AS documentNumber,c.phone,c.email,c.address FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? LIMIT 1",[params.data.id]);
+      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.principal,l.principal_outstanding AS principalOutstanding,l.base_principal AS basePrincipal,l.base_principal_outstanding AS basePrincipalOutstanding,l.interest_rate AS monthlyRate,l.interest_period AS interestPeriod,l.installment_count AS installmentCount,l.installment_frequency AS frequency,l.grace_days AS graceDays,l.status,l.first_due_date AS firstDueDate,l.due_day AS dueDay,l.paused_days AS pausedDays,l.notes,l.currency,l.base_currency AS baseCurrency,l.exchange_rate AS exchangeRate,l.exchange_rate_mode AS exchangeRateMode,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_type AS documentType,c.document_number AS documentNumber,c.phone,c.email,c.address FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? LIMIT 1",[params.data.id]);
       const loan=(loanRows as Array<Record<string,unknown>>)[0];
       if(!loan)return reply.code(404).send({error:'No se encontró el préstamo.'});
       const installments=await getPaymentBalances(connection,String(loan.id));
       const loanId=String(loan.id);
       const [paidRows]=await connection.execute("SELECT COALESCE(SUM(p.amount),0) AS paid,COUNT(*) AS paymentCount FROM payments p WHERE p.loan_id=? AND p.status='posted'",[loanId]);
-      const [paymentRows]=await connection.execute("SELECT p.id,p.amount,DATE_FORMAT(p.paid_at,'%Y-%m-%d %H:%i:%s') AS paidAt,p.payment_method AS paymentMethod,p.reference,p.kind,u.name AS receivedBy,cm.description FROM payments p JOIN users u ON u.id=p.received_by LEFT JOIN cash_movements cm ON cm.reference_type='payment' AND cm.reference_id=p.id WHERE p.loan_id=? AND p.status='posted' ORDER BY p.paid_at DESC,p.id DESC LIMIT 100",[loanId]);
+      const [paymentRows]=await connection.execute("SELECT p.id,p.amount,p.currency,p.base_amount AS baseAmount,p.base_currency AS baseCurrency,p.exchange_rate AS exchangeRate,p.exchange_rate_mode AS exchangeRateMode,DATE_FORMAT(p.paid_at,'%Y-%m-%d %H:%i:%s') AS paidAt,p.payment_method AS paymentMethod,p.reference,p.kind,u.name AS receivedBy,cm.description FROM payments p JOIN users u ON u.id=p.received_by LEFT JOIN cash_movements cm ON cm.reference_type='payment' AND cm.reference_id=p.id WHERE p.loan_id=? AND p.status='posted' ORDER BY p.paid_at DESC,p.id DESC LIMIT 100",[loanId]);
       const [allocRows]=await connection.execute("SELECT a.payment_id AS paymentId, a.component, SUM(a.amount) AS amount FROM payment_allocations a JOIN payments p ON p.id=a.payment_id WHERE p.loan_id=? AND p.status='posted' GROUP BY a.payment_id, a.component",[loanId]);
       const allocMap=new Map<string,{capital:string;currentInterest:string;lateInterest:string;penalty:string}>();
       for(const row of allocRows as Array<{paymentId:number|string;component:string;amount:string}>){
@@ -314,6 +314,51 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     return null;
   }
 
+  function resolveLoanExchange(
+    baseCurrency: CurrencyCode,
+    loanCurrencyInput: CurrencyCode | undefined,
+    exchangeRateInput: string | undefined,
+  ): {
+    loanCurrency: CurrencyCode;
+    baseCurrency: CurrencyCode;
+    exchangeRate: string;
+    exchangeRateMicros: bigint;
+    exchangeRateMode: ExchangeRateMode;
+  } | { error: string } {
+    const loanCurrency = loanCurrencyInput ?? baseCurrency;
+    if (loanCurrency === baseCurrency) {
+      return {
+        loanCurrency,
+        baseCurrency,
+        exchangeRate: '1.000000',
+        exchangeRateMicros: 1_000_000n,
+        exchangeRateMode: 'loan_per_base',
+      };
+    }
+    if (!exchangeRateInput || !exchangeRateInput.trim()) {
+      return { error: `Indica la tasa de cambio para convertir ${loanCurrency} a ${baseCurrency}.` };
+    }
+    try {
+      const micros = exchangeRateToMicros(exchangeRateInput);
+      const mode = defaultExchangeRateMode(baseCurrency, loanCurrency);
+      return {
+        loanCurrency,
+        baseCurrency,
+        exchangeRate: microsToExchangeRate(micros),
+        exchangeRateMicros: micros,
+        exchangeRateMode: mode,
+      };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'Tasa de cambio inválida.' };
+    }
+  }
+
+  function formatFxDescription(loanCurrency: CurrencyCode, baseCurrency: CurrencyCode, exchangeRate: string, mode: ExchangeRateMode): string {
+    if (loanCurrency === baseCurrency) return '';
+    const trimmed = exchangeRate.replace(/\.?0+$/, '');
+    return mode === 'loan_per_base' ? `1 ${baseCurrency} = ${trimmed} ${loanCurrency}` : `1 ${loanCurrency} = ${trimmed} ${baseCurrency}`;
+  }
+
   app.post('/api/loans/preview', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
     const parsed=loanSchema.safeParse(request.body);
     if(!parsed.success) return reply.code(400).send({error:'Completa las condiciones del préstamo para simularlo.'});
@@ -322,8 +367,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const principal=toCents(data.principal);const rate=rateToUnits(data.monthlyRate);
     if(principal<=0n||rate<=0n) return reply.code(400).send({error:'El capital y la tasa deben ser mayores que cero.'});
     const [settingsRows]=await pool.query('SELECT timezone,currency FROM company_settings WHERE id=1');
-    const settings=(settingsRows as Array<{timezone:string;currency:string}>)[0];
+    const settings=(settingsRows as Array<{timezone:string;currency:CurrencyCode}>)[0];
     if(!settings) return reply.code(409).send({error:'Primero configura la empresa.'});
+    const fx=resolveLoanExchange(settings.currency,data.currency,data.exchangeRate);
+    if('error' in fx) return reply.code(400).send({error:fx.error});
+    const basePrincipalCents=convertLoanCentsToBaseCents(principal,fx.exchangeRateMicros,fx.exchangeRateMode);
+    if(basePrincipalCents<=0n) return reply.code(400).send({error:`El equivalente del capital en ${fx.baseCurrency} debe ser mayor que cero.`});
     const today=businessDate(settings.timezone);
     const dateError=validateLoanDates(data.firstDueDate,data.disbursementDate,today);
     if(dateError) return reply.code(400).send({error:dateError});
@@ -335,7 +384,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const totalPrincipal=schedule.reduce((sum,item)=>sum+toCents(item.principal),0n);
     const totalInterest=schedule.reduce((sum,item)=>sum+toCents(item.interest),0n);
     const total=totalPrincipal+totalInterest;
-    return {currency:settings.currency,product:data.product,monthlyRate:Number(data.monthlyRate),principal:centsToAmount(principal),installmentCount:schedule.length,frequency,graceDays:data.graceDays,firstDueDate:data.firstDueDate,lastDueDate:schedule.at(-1)?.dueDate,totalPrincipal:centsToAmount(totalPrincipal),totalInterest:centsToAmount(totalInterest),totalToPay:centsToAmount(total),schedule};
+    const baseTotal=convertLoanCentsToBaseCents(total,fx.exchangeRateMicros,fx.exchangeRateMode);
+    return {currency:fx.loanCurrency,baseCurrency:fx.baseCurrency,exchangeRate:fx.exchangeRate,exchangeRateMode:fx.exchangeRateMode,basePrincipal:centsToAmount(basePrincipalCents),baseTotalToPay:centsToAmount(baseTotal),product:data.product,monthlyRate:Number(data.monthlyRate),principal:centsToAmount(principal),installmentCount:schedule.length,frequency,graceDays:data.graceDays,firstDueDate:data.firstDueDate,lastDueDate:schedule.at(-1)?.dueDate,totalPrincipal:centsToAmount(totalPrincipal),totalInterest:centsToAmount(totalInterest),totalToPay:centsToAmount(total),schedule};
   });
 
   app.post('/api/loans', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
@@ -351,11 +401,24 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const connection = await pool.getConnection();
     let createdLoanId = '';
     let createdCurrency = '';
+    let createdBaseCurrency = '';
+    let createdBasePrincipal = '0.00';
+    let createdExchangeRate = '1.000000';
     try {
       await connection.beginTransaction();
       const [settingsRows] = await connection.query('SELECT currency,timezone FROM company_settings WHERE id=1 FOR UPDATE');
-      const settings = (settingsRows as Array<{currency:string;timezone:string}>)[0];
+      const settings = (settingsRows as Array<{currency:CurrencyCode;timezone:string}>)[0];
       if (!settings) throw new Error('Primero configura la empresa.');
+      const fx = resolveLoanExchange(settings.currency, data.currency, data.exchangeRate);
+      if ('error' in fx) {
+        await connection.rollback();
+        return reply.code(400).send({ error: fx.error });
+      }
+      const basePrincipalCents = convertLoanCentsToBaseCents(principalCents, fx.exchangeRateMicros, fx.exchangeRateMode);
+      if (basePrincipalCents <= 0n) {
+        await connection.rollback();
+        return reply.code(400).send({ error: `El equivalente del capital en ${fx.baseCurrency} debe ser mayor que cero.` });
+      }
       const today = businessDate(settings.timezone);
       const dateError = validateLoanDates(data.firstDueDate, data.disbursementDate, today);
       if (dateError) {
@@ -365,7 +428,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const startDate = data.disbursementDate ?? today;
       const [cashRows] = await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");
       const available = toCents(String((cashRows as Array<{available:string}>)[0].available));
-      if (available < principalCents) {
+      if (available < basePrincipalCents) {
         await connection.rollback();
         return reply.code(409).send({ error: 'El capital disponible en Banki no cubre el monto solicitado.' });
       }
@@ -375,9 +438,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(404).send({ error: 'El cliente no existe o está inactivo.' });
       }
       const rate = Number(data.monthlyRate).toFixed(5);
-      const [loanResult] = await connection.execute("INSERT INTO loans (client_id,product,principal,principal_outstanding,interest_rate,interest_period,installment_count,installment_frequency,due_day,grace_days,late_interest_rate,notes,status,first_due_date,currency,approved_by,created_by) VALUES (?,?,?,?,?,'month',?,?,?,?,?,?,'active',?,?,?,?)", [data.clientId,data.product,centsToAmount(principalCents),centsToAmount(principalCents),rate,data.product==='traditional'?data.installmentCount!:null,data.product==='traditional'?frequency:null,Number(data.firstDueDate.slice(8,10)),data.graceDays,rate,data.notes||null,data.firstDueDate,settings.currency,request.user!.id,request.user!.id]);
+      const basePrincipalAmount = centsToAmount(basePrincipalCents);
+      const loanPrincipalAmount = centsToAmount(principalCents);
+      const [loanResult] = await connection.execute("INSERT INTO loans (client_id,product,principal,base_principal,principal_outstanding,base_principal_outstanding,interest_rate,interest_period,installment_count,installment_frequency,due_day,grace_days,late_interest_rate,notes,status,first_due_date,currency,base_currency,exchange_rate,exchange_rate_mode,approved_by,created_by) VALUES (?,?,?,?,?,?,?,'month',?,?,?,?,?,?,'active',?,?,?,?,?,?,?)", [data.clientId,data.product,loanPrincipalAmount,basePrincipalAmount,loanPrincipalAmount,basePrincipalAmount,rate,data.product==='traditional'?data.installmentCount!:null,data.product==='traditional'?frequency:null,Number(data.firstDueDate.slice(8,10)),data.graceDays,rate,data.notes||null,data.firstDueDate,fx.loanCurrency,fx.baseCurrency,fx.exchangeRate,fx.exchangeRateMode,request.user!.id,request.user!.id]);
       const loanId = String((loanResult as ResultSetHeader).insertId);
-      let createdLoanId = '';
       if (data.product === 'traditional') {
         const count = data.installmentCount!;
         const schedule=buildTraditionalSchedule(principalCents,rateUnits,count,frequency,data.firstDueDate,startDate);
@@ -386,11 +450,18 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const monthlyInterest = calculateMonthlyInterest(principalCents,rateUnits);
         await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,0,?,0,'open')", [loanId,1,startDate,data.firstDueDate,centsToAmount(monthlyInterest)]);
       }
-      await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('loan_disbursement','out',?,?,'loan',?,?,NOW(),?)", [centsToAmount(principalCents),centsToAmount(principalCents),loanId,`Préstamo #${loanId} otorgado`,request.user!.id]);
-      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)', [request.user!.id,'loan.create','loan',loanId,request.id,JSON.stringify({ clientId:data.clientId,product:data.product,principal:data.principal,monthlyRate:data.monthlyRate,installmentCount:data.installmentCount??null,frequency,firstDueDate:data.firstDueDate,disbursementDate:data.disbursementDate??null,graceDays:data.graceDays,notes:data.notes??'' })]);
+      const fxNote = formatFxDescription(fx.loanCurrency, fx.baseCurrency, fx.exchangeRate, fx.exchangeRateMode);
+      const movementDesc = fx.loanCurrency === fx.baseCurrency
+        ? `Préstamo #${loanId} otorgado`
+        : `Préstamo #${loanId} otorgado · ${fx.loanCurrency} ${loanPrincipalAmount} (${fxNote})`;
+      await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,original_currency,original_amount,exchange_rate,exchange_rate_mode,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('loan_disbursement','out',?,?,?,?,?,?, 'loan',?,?,NOW(),?)", [basePrincipalAmount,fx.loanCurrency,loanPrincipalAmount,fx.exchangeRate,fx.exchangeRateMode,basePrincipalAmount,loanId,movementDesc,request.user!.id]);
+      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)', [request.user!.id,'loan.create','loan',loanId,request.id,JSON.stringify({ clientId:data.clientId,product:data.product,principal:data.principal,currency:fx.loanCurrency,baseCurrency:fx.baseCurrency,exchangeRate:fx.exchangeRate,exchangeRateMode:fx.exchangeRateMode,basePrincipal:basePrincipalAmount,monthlyRate:data.monthlyRate,installmentCount:data.installmentCount??null,frequency,firstDueDate:data.firstDueDate,disbursementDate:data.disbursementDate??null,graceDays:data.graceDays,notes:data.notes??'' })]);
       await connection.commit();
       createdLoanId = loanId;
-      createdCurrency = settings.currency;
+      createdCurrency = fx.loanCurrency;
+      createdBaseCurrency = fx.baseCurrency;
+      createdBasePrincipal = basePrincipalAmount;
+      createdExchangeRate = fx.exchangeRate;
     } catch (error) { await connection.rollback(); if ((error as {code?:string}).code==='ER_DUP_ENTRY') return reply.code(409).send({error:'No se pudo guardar el préstamo por una condición duplicada.'}); throw error; }
     finally { connection.release(); }
     if (createdLoanId) {
@@ -398,7 +469,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         request.log.warn({ err: error, loanId: createdLoanId }, 'No se pudo calcular el devengo inicial tras crear el préstamo.');
       });
     }
-    return reply.code(201).send({ id:createdLoanId,status:'active',product:data.product,principal:data.principal,currency:createdCurrency,installments:data.product==='traditional'?data.installmentCount:1 });
+    return reply.code(201).send({ id:createdLoanId,status:'active',product:data.product,principal:data.principal,currency:createdCurrency,baseCurrency:createdBaseCurrency,basePrincipal:createdBasePrincipal,exchangeRate:createdExchangeRate,installments:data.product==='traditional'?data.installmentCount:1 });
   });
 
   app.post('/api/loans/:id/cancel', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
@@ -411,8 +482,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       await connection.beginTransaction();
       const [settingsRows]=await connection.query('SELECT timezone FROM company_settings WHERE id=1 FOR UPDATE');
       const today=businessDate((settingsRows as Array<{timezone:string}>)[0]?.timezone??'America/Santo_Domingo');
-      const [loanRows]=await connection.execute('SELECT id,product,status,principal,principal_outstanding,currency FROM loans WHERE id=? FOR UPDATE',[params.data.id]);
-      const loan=(loanRows as Array<{id:number;product:string;status:string;principal:string;principal_outstanding:string;currency:string}>)[0];
+      const [loanRows]=await connection.execute('SELECT id,product,status,principal,principal_outstanding,base_principal,base_principal_outstanding,currency,base_currency,exchange_rate,exchange_rate_mode FROM loans WHERE id=? FOR UPDATE',[params.data.id]);
+      const loan=(loanRows as Array<{id:number;product:string;status:string;principal:string;principal_outstanding:string;base_principal:string;base_principal_outstanding:string;currency:string;base_currency:string;exchange_rate:string;exchange_rate_mode:ExchangeRateMode}>)[0];
       if(!loan){await connection.rollback();return reply.code(404).send({error:'No se encontró el préstamo.'});}
       if(!['active','paused'].includes(loan.status)){await connection.rollback();return reply.code(409).send({error:'Solo se puede anular un préstamo activo o en pausa.'});}
       const [paymentRows]=await connection.execute('SELECT COUNT(*) AS total FROM payments WHERE loan_id=?',[loan.id]);
@@ -421,19 +492,20 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const installments=installmentRows as Array<Record<string,unknown>>;
       if(installments.some(item=>dateOnly(item.due_date as string|Date)<=today)){await connection.rollback();return reply.code(409).send({error:'No se puede anular porque ya existe una cuota vencida.'});}
       const principal=toCents(loan.principal_outstanding);
-      if(principal<=0n){await connection.rollback();return reply.code(409).send({error:'No hay capital pendiente que devolver a caja.'});}
+      const basePrincipal=toCents(loan.base_principal_outstanding);
+      if(principal<=0n||basePrincipal<=0n){await connection.rollback();return reply.code(409).send({error:'No hay capital pendiente que devolver a caja.'});}
       const [disbursementRows]=await connection.execute("SELECT id FROM cash_movements WHERE movement_type='loan_disbursement' AND reference_type='loan' AND reference_id=? ORDER BY id LIMIT 1 FOR UPDATE",[loan.id]);
       const disbursement=(disbursementRows as Array<{id:number}>)[0];
       if(!disbursement){await connection.rollback();return reply.code(409).send({error:'No se encontró el desembolso original para vincular su reverso.'});}
-      await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,reference_type,reference_id,description,occurred_at,recorded_by,reversal_of) VALUES ('loan_cancellation','in',?,?,'loan',?,?,NOW(),?,?)",[centsToAmount(principal),centsToAmount(principal),loan.id,`Devolución de capital · anulación préstamo #${loan.id}`,request.user!.id,disbursement.id]);
+      await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,original_currency,original_amount,exchange_rate,exchange_rate_mode,capital_component,reference_type,reference_id,description,occurred_at,recorded_by,reversal_of) VALUES ('loan_cancellation','in',?,?,?,?,?,?, 'loan',?,?,NOW(),?,?)",[centsToAmount(basePrincipal),loan.currency,centsToAmount(principal),loan.exchange_rate,loan.exchange_rate_mode,centsToAmount(basePrincipal),loan.id,`Devolución de capital · anulación préstamo #${loan.id}`,request.user!.id,disbursement.id]);
       await connection.execute("UPDATE installments SET interest_accrued=0,late_interest_accrued=0,penalty_accrued=0,status='waived',closed_at=NOW() WHERE loan_id=?",[loan.id]);
-      await connection.execute("UPDATE loans SET principal_outstanding=0,status='cancelled' WHERE id=?",[loan.id]);
-      const before={status:loan.status,principal:loan.principal,principalOutstanding:loan.principal_outstanding,currency:loan.currency,installments};
-      const after={status:'cancelled',principalReturned:centsToAmount(principal),currency:loan.currency,reason:parsed.data.reason};
+      await connection.execute("UPDATE loans SET principal_outstanding=0,base_principal_outstanding=0,status='cancelled' WHERE id=?",[loan.id]);
+      const before={status:loan.status,principal:loan.principal,principalOutstanding:loan.principal_outstanding,basePrincipal:loan.base_principal,currency:loan.currency,baseCurrency:loan.base_currency,installments};
+      const after={status:'cancelled',principalReturned:centsToAmount(principal),basePrincipalReturned:centsToAmount(basePrincipal),currency:loan.currency,baseCurrency:loan.base_currency,reason:parsed.data.reason};
       await connection.execute("INSERT INTO loan_adjustments (loan_id,action,reason,before_data,after_data,created_by,approved_by) VALUES (?,'cancel',?,?,?,?,?)",[loan.id,parsed.data.reason,JSON.stringify(before),JSON.stringify(after),request.user!.id,request.user!.id]);
       await connection.execute("INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,before_data,after_data) VALUES (?,'loan.cancel','loan',?,?,?,?)",[request.user!.id,loan.id,request.id,JSON.stringify(before),JSON.stringify(after)]);
       await connection.commit();
-      return {id:String(loan.id),status:'cancelled',capitalReturned:centsToAmount(principal),currency:loan.currency};
+      return {id:String(loan.id),status:'cancelled',capitalReturned:centsToAmount(principal),baseCapitalReturned:centsToAmount(basePrincipal),currency:loan.currency,baseCurrency:loan.base_currency};
     }catch(error){await connection.rollback();throw error;}finally{connection.release();}
   });
 
@@ -449,28 +521,33 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     try{
       await connection.beginTransaction();
       const [settingsRows]=await connection.query('SELECT timezone,currency FROM company_settings WHERE id=1 FOR UPDATE');
-      const settings=(settingsRows as Array<{timezone:string;currency:string}>)[0];
+      const settings=(settingsRows as Array<{timezone:string;currency:CurrencyCode}>)[0];
       if(!settings){await connection.rollback();return reply.code(409).send({error:'Primero configura la empresa.'});}
       const today=businessDate(settings.timezone);
       if(data.firstDueDate<=today){await connection.rollback();return reply.code(400).send({error:'La nueva primera fecha de vencimiento debe ser posterior a hoy.'});}
-      const [loanRows]=await connection.execute('SELECT id,client_id AS clientId,product,status,principal,interest_rate AS monthlyRate,installment_count AS installmentCount,installment_frequency AS frequency,grace_days AS graceDays,first_due_date AS firstDueDate,notes FROM loans WHERE id=? FOR UPDATE',[params.data.id]);
-      const loan=(loanRows as Array<{id:number;clientId:number;product:string;status:string;principal:string;monthlyRate:string;installmentCount:number|null;frequency:Frequency|null;graceDays:number;firstDueDate:string|Date;notes:string|null}>)[0];
+      const [loanRows]=await connection.execute('SELECT id,client_id AS clientId,product,status,principal,base_principal AS basePrincipal,currency,base_currency AS baseCurrency,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,interest_rate AS monthlyRate,installment_count AS installmentCount,installment_frequency AS frequency,grace_days AS graceDays,first_due_date AS firstDueDate,notes FROM loans WHERE id=? FOR UPDATE',[params.data.id]);
+      const loan=(loanRows as Array<{id:number;clientId:number;product:string;status:string;principal:string;basePrincipal:string;currency:CurrencyCode;baseCurrency:CurrencyCode;exchangeRate:string;exchangeRateMode:ExchangeRateMode;monthlyRate:string;installmentCount:number|null;frequency:Frequency|null;graceDays:number;firstDueDate:string|Date;notes:string|null}>)[0];
       if(!loan){await connection.rollback();return reply.code(404).send({error:'No se encontró el préstamo.'});}
       if(loan.product!=='traditional'||loan.status!=='active'||dateOnly(loan.firstDueDate)<=today){await connection.rollback();return reply.code(409).send({error:'Solo se puede editar un préstamo tradicional activo antes del primer vencimiento.'});}
       const [paymentRows]=await connection.execute('SELECT COUNT(*) AS total FROM payments WHERE loan_id=?',[loan.id]);
       if(Number((paymentRows as Array<{total:number}>)[0].total)>0){await connection.rollback();return reply.code(409).send({error:'El préstamo ya tiene pagos y no admite cambios de condiciones.'});}
       const [clientRows]=await connection.execute("SELECT id FROM clients WHERE id=? AND status='active' FOR UPDATE",[data.clientId]);
       if(!(clientRows as unknown[]).length){await connection.rollback();return reply.code(404).send({error:'El cliente no existe o está inactivo.'});}
-      const oldPrincipal=toCents(String(loan.principal));const difference=principal-oldPrincipal;
-      if(difference>0n){const [cashRows]=await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");const available=toCents(String((cashRows as Array<{available:string}>)[0].available));if(available<difference){await connection.rollback();return reply.code(409).send({error:'La caja no tiene capital suficiente para aumentar el préstamo.'});}}
+      const fx = resolveLoanExchange(loan.baseCurrency ?? settings.currency, data.currency ?? loan.currency, data.exchangeRate ?? loan.exchangeRate);
+      if ('error' in fx) { await connection.rollback(); return reply.code(400).send({ error: fx.error }); }
+      const newBasePrincipal = convertLoanCentsToBaseCents(principal, fx.exchangeRateMicros, fx.exchangeRateMode);
+      const oldBasePrincipal = toCents(String(loan.basePrincipal));
+      const baseDifference = newBasePrincipal - oldBasePrincipal;
+      const loanDifference = principal - toCents(String(loan.principal));
+      if(baseDifference>0n){const [cashRows]=await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");const available=toCents(String((cashRows as Array<{available:string}>)[0].available));if(available<baseDifference){await connection.rollback();return reply.code(409).send({error:'La caja no tiene capital suficiente para aumentar el préstamo.'});}}
       const rateText=Number(data.monthlyRate).toFixed(5);const frequency=data.frequency??'month';
-      const before={clientId:String(loan.clientId),principal:String(loan.principal),monthlyRate:String(loan.monthlyRate),installmentCount:Number(loan.installmentCount),frequency:loan.frequency,graceDays:Number(loan.graceDays),firstDueDate:dateOnly(loan.firstDueDate),notes:loan.notes};
-      await connection.execute('UPDATE loans SET client_id=?,principal=?,principal_outstanding=?,interest_rate=?,installment_count=?,installment_frequency=?,due_day=?,grace_days=?,late_interest_rate=?,notes=?,first_due_date=?,currency=? WHERE id=?',[data.clientId,centsToAmount(principal),centsToAmount(principal),rateText,data.installmentCount,frequency,Number(data.firstDueDate.slice(8,10)),data.graceDays,rateText,data.notes||null,data.firstDueDate,settings.currency,loan.id]);
+      const before={clientId:String(loan.clientId),principal:String(loan.principal),basePrincipal:String(loan.basePrincipal),currency:loan.currency,exchangeRate:loan.exchangeRate,monthlyRate:String(loan.monthlyRate),installmentCount:Number(loan.installmentCount),frequency:loan.frequency,graceDays:Number(loan.graceDays),firstDueDate:dateOnly(loan.firstDueDate),notes:loan.notes};
+      await connection.execute('UPDATE loans SET client_id=?,principal=?,base_principal=?,principal_outstanding=?,base_principal_outstanding=?,interest_rate=?,installment_count=?,installment_frequency=?,due_day=?,grace_days=?,late_interest_rate=?,notes=?,first_due_date=?,currency=?,base_currency=?,exchange_rate=?,exchange_rate_mode=? WHERE id=?',[data.clientId,centsToAmount(principal),centsToAmount(newBasePrincipal),centsToAmount(principal),centsToAmount(newBasePrincipal),rateText,data.installmentCount,frequency,Number(data.firstDueDate.slice(8,10)),data.graceDays,rateText,data.notes||null,data.firstDueDate,fx.loanCurrency,fx.baseCurrency,fx.exchangeRate,fx.exchangeRateMode,loan.id]);
       await connection.execute('DELETE FROM installments WHERE loan_id=?',[loan.id]);
       const schedule=buildTraditionalSchedule(principal,rateToUnits(rateText),data.installmentCount,frequency,data.firstDueDate,today);
       for(const item of schedule)await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,?,?,?,?,?,?,'scheduled')",[loan.id,item.number,item.periodStart,item.dueDate,item.principal,item.interest,item.interest]);
-      if(difference!==0n){const increase=difference>0n;const amount=centsToAmount(increase?difference:-difference);await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('adjustment',?,?,?,?,? ,?,NOW(),?)",[increase?'out':'in',amount,amount,'loan',loan.id,`Ajuste de desembolso · préstamo #${loan.id}`,request.user!.id]);}
-      const after={clientId:data.clientId,principal:centsToAmount(principal),monthlyRate:rateText,installmentCount:data.installmentCount,frequency,graceDays:data.graceDays,firstDueDate:data.firstDueDate,notes:data.notes??''};
+      if(baseDifference!==0n){const increase=baseDifference>0n;const amount=centsToAmount(increase?baseDifference:-baseDifference);const origAmount=centsToAmount(loanDifference>=0n?loanDifference:-loanDifference);await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,original_currency,original_amount,exchange_rate,exchange_rate_mode,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('adjustment',?,?,?,?,?,?,?,?, 'loan',?,?,NOW(),?)",[increase?'out':'in',amount,fx.loanCurrency,origAmount,fx.exchangeRate,fx.exchangeRateMode,amount,loan.id,`Ajuste de desembolso · préstamo #${loan.id}`,request.user!.id]);}
+      const after={clientId:data.clientId,principal:centsToAmount(principal),basePrincipal:centsToAmount(newBasePrincipal),currency:fx.loanCurrency,exchangeRate:fx.exchangeRate,monthlyRate:rateText,installmentCount:data.installmentCount,frequency,graceDays:data.graceDays,firstDueDate:data.firstDueDate,notes:data.notes??''};
       await connection.execute("INSERT INTO loan_adjustments (loan_id,action,reason,before_data,after_data,created_by,approved_by) VALUES (?,'edit',?,?,?,?,?)",[loan.id,data.reason,JSON.stringify(before),JSON.stringify(after),request.user!.id,request.user!.id]);
       await connection.execute("INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,before_data,after_data) VALUES (?,'loan.edit','loan',?,?,?,?)",[request.user!.id,loan.id,request.id,JSON.stringify(before),JSON.stringify({...after,reason:data.reason})]);
       await connection.commit();
@@ -485,8 +562,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     await runAccrualCycleForLoan(String(params.data.id));
     const connection=await pool.getConnection();
     try{
-      const [loanRows]=await connection.execute("SELECT id,status,product,principal_outstanding FROM loans WHERE id=?",[params.data.id]);
-      const loan=(loanRows as Array<{id:string;status:string;product:string;principal_outstanding:string}>)[0];
+      const [loanRows]=await connection.execute("SELECT id,status,product,principal_outstanding,base_principal_outstanding,currency,base_currency,exchange_rate,exchange_rate_mode FROM loans WHERE id=?",[params.data.id]);
+      const loan=(loanRows as Array<{id:string;status:string;product:string;principal_outstanding:string;base_principal_outstanding:string;currency:CurrencyCode;base_currency:CurrencyCode;exchange_rate:string;exchange_rate_mode:ExchangeRateMode}>)[0];
       if(!loan)return reply.code(404).send({error:'No se encontró el préstamo.'});
       if(loan.status!=='active')return reply.code(409).send({error:'Este préstamo no acepta pagos en su estado actual.'});
       const balances=await getPaymentBalances(connection,String(loan.id));
@@ -511,14 +588,29 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const plan=planPayment(targetBalances,parsed.data.mode as PaymentMode,parsed.data.amount,parsed.data.installmentCount,principalOutstanding,today);
+      const componentCents=(component:string)=>plan.allocations.filter((item)=>item.component===component).reduce((sum,item)=>sum+toCents(item.amount),0n);
+      const capitalPart=componentCents('principal');
       if(parsed.data.mode==='capital'){
-        const capitalPart=plan.allocations.filter((item)=>item.component==='principal').reduce((sum,item)=>sum+toCents(item.amount),0n);
         if(capitalPart>=toCents(principalOutstanding)){
           return reply.code(400).send({error:'Para cancelar el 100% del capital pendiente, usa Liquidación completa.'});
         }
       }
+      const rateMicros=exchangeRateToMicros(loan.exchange_rate);
+      const mode=loan.exchange_rate_mode;
+      const principalAfter=toCents(principalOutstanding)-capitalPart;
+      const basePrincipalAfter=principalAfter<=0n?0n:convertLoanCentsToBaseCents(principalAfter,rateMicros,mode);
+      const baseCapital=toCents(loan.base_principal_outstanding)-basePrincipalAfter;
+      const baseCurrentInterest=convertLoanCentsToBaseCents(componentCents('current_interest'),rateMicros,mode);
+      const baseLateInterest=convertLoanCentsToBaseCents(componentCents('late_interest'),rateMicros,mode);
+      const basePenalty=convertLoanCentsToBaseCents(componentCents('penalty'),rateMicros,mode);
+      const baseAmount=baseCapital+baseCurrentInterest+baseLateInterest+basePenalty;
       return {
         loanId:String(loan.id),
+        currency:loan.currency,
+        baseCurrency:loan.base_currency,
+        exchangeRate:loan.exchange_rate,
+        exchangeRateMode:mode,
+        baseAmount:centsToAmount(baseAmount),
         ...plan,
         payoffOptions,
         allocations:plan.allocations.map((allocation)=>({...allocation,installmentNumber:balances.find((item)=>item.id===allocation.installmentId)?.number}))
@@ -538,10 +630,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     try{
       await connection.beginTransaction();
       await connection.query('SELECT id FROM company_settings WHERE id=1 FOR UPDATE');
-      const [priorRows]=await connection.execute('SELECT id,amount,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);
+      const [priorRows]=await connection.execute('SELECT id,amount,base_amount AS baseAmount,currency,base_currency AS baseCurrency,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);
       const prior=(priorRows as Array<Record<string,string>>)[0];
-      if(prior){await connection.rollback();return {id:prior.id,loanId:prior.loanId,amount:prior.amount,status:prior.status,idempotent:true};}
-      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.status,l.principal_outstanding AS principalOutstanding,l.interest_rate AS monthlyRate,l.currency,c.first_name AS firstName,c.last_name AS lastName,c.phone,c.document_type AS documentType,c.document_number AS documentNumber FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? FOR UPDATE",[params.data.id]);
+      if(prior){await connection.rollback();return {id:prior.id,loanId:prior.loanId,amount:prior.amount,baseAmount:prior.baseAmount,currency:prior.currency,baseCurrency:prior.baseCurrency,exchangeRate:prior.exchangeRate,exchangeRateMode:prior.exchangeRateMode,status:prior.status,idempotent:true};}
+      const [loanRows]=await connection.execute("SELECT l.id,l.client_id AS clientId,l.product,l.status,l.principal_outstanding AS principalOutstanding,l.base_principal_outstanding AS basePrincipalOutstanding,l.interest_rate AS monthlyRate,l.currency,l.base_currency AS baseCurrency,l.exchange_rate AS exchangeRate,l.exchange_rate_mode AS exchangeRateMode,c.first_name AS firstName,c.last_name AS lastName,c.phone,c.document_type AS documentType,c.document_number AS documentNumber FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.id=? FOR UPDATE",[params.data.id]);
       const loan=(loanRows as Array<Record<string,string>>)[0];
       if(!loan){await connection.rollback();return reply.code(404).send({error:'No se encontró el préstamo.'});}
       if(loan.status!=='active'){await connection.rollback();return reply.code(409).send({error:'Este préstamo no acepta pagos en su estado actual.'});}
@@ -574,8 +666,23 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         await connection.rollback();
         return reply.code(400).send({error:'Para liquidar el 100% del capital pendiente, usa Liquidación completa.'});
       }
+      const rateMicros=exchangeRateToMicros(loan.exchangeRate);
+      const mode=loan.exchangeRateMode as ExchangeRateMode;
+      const loanCurrency=loan.currency as CurrencyCode;
+      const baseCurrency=loan.baseCurrency as CurrencyCode;
+      const currentBaseOutstanding=toCents(loan.basePrincipalOutstanding);
+      const basePrincipalAfter=principalAfter===0n?0n:convertLoanCentsToBaseCents(principalAfter,rateMicros,mode);
+      const baseCapital=currentBaseOutstanding-basePrincipalAfter;
+      const baseCurrentInterest=convertLoanCentsToBaseCents(currentInterest,rateMicros,mode);
+      const baseLateInterest=convertLoanCentsToBaseCents(lateInterest,rateMicros,mode);
+      const basePenalty=convertLoanCentsToBaseCents(penalty,rateMicros,mode);
+      const baseTotalAmount=baseCapital+baseCurrentInterest+baseLateInterest+basePenalty;
+      if(baseTotalAmount<=0n){
+        await connection.rollback();
+        return reply.code(400).send({error:`El equivalente del pago en ${baseCurrency} debe ser al menos 0.01.`});
+      }
       const kind=parsed.data.mode==='payoff'?'payoff':parsed.data.mode==='installments'?'bulk':parsed.data.mode==='capital'?(balances.some((item)=>!['paid','waived'].includes(item.status)&&item.dueDate<=today)?'regular':'advance'):balances.some((item)=>item.dueDate>today)?'advance':'regular';
-      const [paymentResult]=await connection.execute('INSERT INTO payments (loan_id,client_id,amount,paid_at,payment_method,reference,kind,status,received_by,idempotency_key) VALUES (?,?,?,NOW(),?,?,?,\'posted\',?,?)',[loan.id,loan.clientId,plan.amount,parsed.data.paymentMethod,parsed.data.reference||null,kind,request.user!.id,idempotencyKey.data]);
+      const [paymentResult]=await connection.execute('INSERT INTO payments (loan_id,client_id,amount,currency,base_amount,base_currency,exchange_rate,exchange_rate_mode,paid_at,payment_method,reference,kind,status,received_by,idempotency_key) VALUES (?,?,?,?,?,?,?,?,NOW(),?,?,?,\'posted\',?,?)',[loan.id,loan.clientId,plan.amount,loanCurrency,centsToAmount(baseTotalAmount),baseCurrency,loan.exchangeRate,mode,parsed.data.paymentMethod,parsed.data.reference||null,kind,request.user!.id,idempotencyKey.data]);
       const paymentId=String((paymentResult as ResultSetHeader).insertId);
       for(const item of plan.allocations) await connection.execute('INSERT INTO payment_allocations (payment_id,installment_id,component,amount) VALUES (?,?,?,?)',[paymentId,item.installmentId,item.component,item.amount]);
       const byInstallment=new Map<string,Map<string,bigint>>();
@@ -584,20 +691,22 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const principalPart=components.get('principal')??0n;const interestPart=components.get('current_interest')??0n;
         await connection.execute('UPDATE installments SET principal_paid=principal_paid+?,interest_paid=interest_paid+? WHERE id=?',[centsToAmount(principalPart),centsToAmount(interestPart),installmentId]);
       }
-      await connection.execute('UPDATE loans SET principal_outstanding=? WHERE id=?',[centsToAmount(principalAfter),loan.id]);
+      await connection.execute('UPDATE loans SET principal_outstanding=?,base_principal_outstanding=? WHERE id=?',[centsToAmount(principalAfter),centsToAmount(basePrincipalAfter),loan.id]);
       if(loan.product==='periodic_interest'&&capital>0n&&principalAfter>0n){
         const newCycleTarget=calculateMonthlyInterest(principalAfter,rateToUnits(loan.monthlyRate));
         await connection.execute("UPDATE installments SET interest_target=? WHERE loan_id=? AND status NOT IN ('paid','waived') AND due_date>? AND interest_paid=0",[centsToAmount(newCycleTarget),loan.id,today]);
         shouldRecalcAccrual=true;
       }
 
-      const movementDescription=payoffCalculation
+      const fxNote=formatFxDescription(loanCurrency,baseCurrency,loan.exchangeRate,mode);
+      const baseDescription=payoffCalculation
         ? `Liquidación total (${payoffCalculation.optionLabel}) · préstamo #${loan.id}`
         : parsed.data.mode==='capital'
         ? `Abono a capital · préstamo #${loan.id}`
         : `Pago recibido · préstamo #${loan.id}`;
+      const movementDescription=fxNote?`${baseDescription} (${loanCurrency} ${plan.amount} · ${fxNote})`:baseDescription;
 
-      const [movementResult]=await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,capital_component,current_interest_component,late_interest_component,penalty_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('payment_received','in',?,?,?,?,?,'payment',?,?,NOW(),?)",[plan.amount,centsToAmount(capital),centsToAmount(currentInterest),centsToAmount(lateInterest),centsToAmount(penalty),paymentId,movementDescription,request.user!.id]);
+      const [movementResult]=await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,original_currency,original_amount,exchange_rate,exchange_rate_mode,capital_component,current_interest_component,late_interest_component,penalty_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('payment_received','in',?,?,?,?,?,?,?,?,?,'payment',?,?,NOW(),?)",[centsToAmount(baseTotalAmount),loanCurrency,plan.amount,loan.exchangeRate,mode,centsToAmount(baseCapital),centsToAmount(baseCurrentInterest),centsToAmount(baseLateInterest),centsToAmount(basePenalty),paymentId,movementDescription,request.user!.id]);
       const movementId=String((movementResult as ResultSetHeader).insertId);
       const newBalances=await getPaymentBalances(connection,String(loan.id));
       for(const installment of newBalances){
@@ -616,7 +725,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         explanation:payoffCalculation.explanation,
       }:undefined;
 
-      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)',[request.user!.id,'payment.post','payment',paymentId,request.id,JSON.stringify({loanId:loan.id,movementId,mode:parsed.data.mode,amount:plan.amount,allocations:plan.allocations,payoffDetails})]);
+      await connection.execute('INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,after_data) VALUES (?,?,?,?,?,?)',[request.user!.id,'payment.post','payment',paymentId,request.id,JSON.stringify({loanId:loan.id,movementId,mode:parsed.data.mode,amount:plan.amount,currency:loanCurrency,baseAmount:centsToAmount(baseTotalAmount),baseCurrency,exchangeRate:loan.exchangeRate,exchangeRateMode:mode,allocations:plan.allocations,payoffDetails})]);
       await connection.commit();
       paymentResponse={
         id:paymentId,
@@ -627,7 +736,11 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         clientDocument:`${loan.documentType}: ${loan.documentNumber}`,
         product:String(loan.product),
         amount:plan.amount,
-        currency:loan.currency,
+        currency:loanCurrency,
+        baseAmount:centsToAmount(baseTotalAmount),
+        baseCurrency,
+        exchangeRate:loan.exchangeRate,
+        exchangeRateMode:mode,
         kind,
         paymentMethod:parsed.data.paymentMethod,
         reference:parsed.data.reference||null,
@@ -637,9 +750,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         remainingBalance:centsToAmount(loan.product==='traditional'?remainingTotals:principalAfter),
         allocations:plan.allocations,
         breakdown:{capital:centsToAmount(capital),currentInterest:centsToAmount(currentInterest),lateInterest:centsToAmount(lateInterest),penalty:centsToAmount(penalty)},
+        baseBreakdown:{capital:centsToAmount(baseCapital),currentInterest:centsToAmount(baseCurrentInterest),lateInterest:centsToAmount(baseLateInterest),penalty:centsToAmount(basePenalty)},
         payoffDetails
       };
-    }catch(error){await connection.rollback();if((error as {code?:string}).code==='ER_DUP_ENTRY'){const [rows]=await pool.execute('SELECT id,amount,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);const prior=(rows as Array<Record<string,string>>)[0];if(prior)return {id:prior.id,loanId:prior.loanId,amount:prior.amount,status:prior.status,idempotent:true};}throw error;}
+    }catch(error){await connection.rollback();if((error as {code?:string}).code==='ER_DUP_ENTRY'){const [rows]=await pool.execute('SELECT id,amount,base_amount AS baseAmount,currency,base_currency AS baseCurrency,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,loan_id AS loanId,status FROM payments WHERE idempotency_key=? LIMIT 1',[idempotencyKey.data]);const prior=(rows as Array<Record<string,string>>)[0];if(prior)return {id:prior.id,loanId:prior.loanId,amount:prior.amount,baseAmount:prior.baseAmount,currency:prior.currency,baseCurrency:prior.baseCurrency,exchangeRate:prior.exchangeRate,exchangeRateMode:prior.exchangeRateMode,status:prior.status,idempotent:true};}throw error;}
     finally{connection.release();}
     if(shouldRecalcAccrual){
       await runAccrualCycleForLoan(String(params.data.id)).catch((error:unknown)=>{
@@ -697,7 +811,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const [settingRows]=await pool.query('SELECT currency FROM company_settings WHERE id=1');
     const currency=(settingRows as Array<{currency:string}>)[0]?.currency??'DOP';
     const [[portfolioRows],[incomeRows],[expenseRows],[categoryRows],[dailyIncomeRows],[dailyExpenseRows]]=await Promise.all([
-      pool.query("SELECT product,status,COUNT(*) AS loanCount,COALESCE(SUM(principal),0) AS principalOriginated,COALESCE(SUM(principal_outstanding),0) AS principalOutstanding FROM loans GROUP BY product,status ORDER BY product,status"),
+      pool.query("SELECT product,status,COUNT(*) AS loanCount,COALESCE(SUM(base_principal),0) AS principalOriginated,COALESCE(SUM(base_principal_outstanding),0) AS principalOutstanding FROM loans GROUP BY product,status ORDER BY product,status"),
       pool.execute("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN capital_component ELSE -capital_component END),0) AS capitalReturned,COALESCE(SUM(CASE WHEN direction='in' THEN current_interest_component ELSE -current_interest_component END),0) AS currentInterest,COALESCE(SUM(CASE WHEN direction='in' THEN late_interest_component ELSE -late_interest_component END),0) AS lateInterest,COALESCE(SUM(CASE WHEN direction='in' THEN penalty_component ELSE -penalty_component END),0) AS penalty FROM cash_movements WHERE (movement_type IN ('payment_received','payment_reversal','loan_cancellation') OR (movement_type='adjustment' AND reference_type='loan')) AND occurred_at>=? AND occurred_at<DATE_ADD(?,INTERVAL 1 DAY)",[parsed.data.from,parsed.data.to]),
       pool.execute('SELECT COALESCE(SUM(amount),0) AS total,COUNT(*) AS expenseCount FROM expenses WHERE spent_at>=? AND spent_at<DATE_ADD(?,INTERVAL 1 DAY)',[parsed.data.from,parsed.data.to]),
       pool.execute('SELECT category,COALESCE(SUM(amount),0) AS total,COUNT(*) AS expenseCount FROM expenses WHERE spent_at>=? AND spent_at<DATE_ADD(?,INTERVAL 1 DAY) GROUP BY category ORDER BY total DESC,category',[parsed.data.from,parsed.data.to]),
@@ -714,31 +828,34 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get('/api/reports/loans.csv', { preHandler: authenticate }, async (_request,reply) => {
-    const [rows]=await pool.query("SELECT l.id,c.first_name AS firstName,c.last_name AS lastName,c.document_type AS documentType,c.document_number AS documentNumber,l.product,l.status,l.principal,l.principal_outstanding AS principalOutstanding,l.interest_rate AS monthlyRate,l.grace_days AS graceDays,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.currency,l.created_at AS createdAt FROM loans l JOIN clients c ON c.id=l.client_id ORDER BY l.created_at DESC,l.id DESC");
+    const [rows]=await pool.query("SELECT l.id,c.first_name AS firstName,c.last_name AS lastName,c.document_type AS documentType,c.document_number AS documentNumber,l.product,l.status,l.principal,l.principal_outstanding AS principalOutstanding,l.interest_rate AS monthlyRate,l.grace_days AS graceDays,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.currency,l.base_currency AS baseCurrency,l.exchange_rate AS exchangeRate,l.base_principal AS basePrincipal,l.base_principal_outstanding AS basePrincipalOutstanding,l.created_at AS createdAt FROM loans l JOIN clients c ON c.id=l.client_id ORDER BY l.created_at DESC,l.id DESC");
     const cell=(value:unknown)=>{let text=String(value??'');if(/^\s*[=+@-]/.test(text))text=`'${text}`;return `"${text.replace(/"/g,'""')}"`;};
-    const headers=['prestamo','nombre','apellidos','tipo_documento','documento','modalidad','estado','capital_original','capital_pendiente','tasa_mensual','dias_gracia','primer_vencimiento','moneda','creado'];
-    const lines=[headers.map(cell).join(','),...(rows as Array<Record<string,unknown>>).map(row=>[row.id,row.firstName,row.lastName,row.documentType,row.documentNumber,row.product,row.status,row.principal,row.principalOutstanding,row.monthlyRate,row.graceDays,row.firstDueDate,row.currency,row.createdAt].map(cell).join(','))];
+    const headers=['prestamo','nombre','apellidos','tipo_documento','documento','modalidad','estado','capital_original','capital_pendiente','tasa_mensual','dias_gracia','primer_vencimiento','moneda','moneda_base','tasa_cambio','capital_base_original','capital_base_pendiente','creado'];
+    const lines=[headers.map(cell).join(','),...(rows as Array<Record<string,unknown>>).map(row=>[row.id,row.firstName,row.lastName,row.documentType,row.documentNumber,row.product,row.status,row.principal,row.principalOutstanding,row.monthlyRate,row.graceDays,row.firstDueDate,row.currency,row.baseCurrency,row.exchangeRate,row.basePrincipal,row.basePrincipalOutstanding,row.createdAt].map(cell).join(','))];
     return reply.type('text/csv; charset=utf-8').header('Content-Disposition','attachment; filename="bankindon-cartera.csv"').header('Cache-Control','private, no-store').send(`\ufeff${lines.join('\r\n')}`);
   });
 
   app.get('/api/dashboard', { preHandler: authenticate }, async () => {
     const [[cashRows], [loanRows], [incomeRows], [expenseRows]] = await Promise.all([
       pool.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS cashAvailable, COALESCE(SUM(CASE WHEN direction='in' AND movement_type='capital_injection' THEN amount ELSE 0 END),0) AS contributedCapital FROM cash_movements"),
-      pool.query("SELECT COUNT(*) AS activeLoans, COALESCE(SUM(principal_outstanding),0) AS principalOutstanding, COALESCE(SUM(CASE WHEN status='paused' THEN 1 ELSE 0 END),0) AS pausedLoans, COALESCE(AVG(interest_rate),0) AS averageInterestRate, COALESCE(SUM(principal_outstanding * interest_rate) / NULLIF(SUM(principal_outstanding),0),0) AS weightedInterestRate FROM loans WHERE status IN ('active','paused')"),
+      pool.query("SELECT COUNT(*) AS activeLoans, COALESCE(SUM(base_principal_outstanding),0) AS principalOutstanding, COALESCE(SUM(CASE WHEN status='paused' THEN 1 ELSE 0 END),0) AS pausedLoans, COALESCE(AVG(interest_rate),0) AS averageInterestRate, COALESCE(SUM(base_principal_outstanding * interest_rate) / NULLIF(SUM(base_principal_outstanding),0),0) AS weightedInterestRate FROM loans WHERE status IN ('active','paused')"),
       pool.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN current_interest_component + late_interest_component + penalty_component ELSE -(current_interest_component + late_interest_component + penalty_component) END),0) AS collected FROM cash_movements WHERE movement_type IN ('payment_received','payment_reversal')"),
       pool.query('SELECT COALESCE(SUM(amount),0) AS expenses FROM expenses'),
     ]);
-    const [[accrualRows]] = await Promise.all([pool.query("SELECT COALESCE(SUM(GREATEST(interest_accrued - interest_paid, 0) + late_interest_accrued + penalty_accrued),0) AS pendingAccrued FROM installments WHERE status IN ('open','due','overdue')")]);
+    const [[accrualRows]] = await Promise.all([pool.query("SELECT COALESCE(GREATEST(i.interest_accrued - i.interest_paid, 0) + i.late_interest_accrued + i.penalty_accrued,0) AS pendingAccrued, l.exchange_rate AS exchangeRate, l.exchange_rate_mode AS exchangeRateMode FROM installments i JOIN loans l ON l.id=i.loan_id WHERE i.status IN ('open','due','overdue')")]);
     const [[clientRows]] = await Promise.all([pool.query("SELECT COUNT(*) AS activeClients FROM clients WHERE status='active'")]);
     const cash = (cashRows as Array<Record<string,string>>)[0];
     const loans = (loanRows as Array<Record<string,string>>)[0];
     const income = (incomeRows as Array<Record<string,string>>)[0];
     const expense = (expenseRows as Array<Record<string,string>>)[0];
-    const accrual = (accrualRows as Array<Record<string,string>>)[0];
+    let pendingAccruedBaseCents = 0n;
+    for (const row of accrualRows as Array<{pendingAccrued:string;exchangeRate:string;exchangeRateMode:ExchangeRateMode}>) {
+      pendingAccruedBaseCents += convertLoanCentsToBaseCents(toCents(row.pendingAccrued), exchangeRateToMicros(row.exchangeRate), row.exchangeRateMode);
+    }
     const clients = (clientRows as Array<Record<string,string>>)[0];
     const [settingsRows] = await pool.query('SELECT currency FROM company_settings WHERE id=1');
     const currency = (settingsRows as Array<{currency:string}>)[0]?.currency ?? 'DOP';
-    return { currency, metrics: { cashAvailable: Number(cash.cashAvailable), contributedCapital: Number(cash.contributedCapital), activeLoans: Number(loans.activeLoans), principalOutstanding: Number(loans.principalOutstanding), collectedIncome: Number(income.collected), accruedPending: Number(accrual.pendingAccrued), expenses: Number(expense.expenses), netProfitCollected: Number(income.collected) - Number(expense.expenses), activeClients: Number(clients.activeClients), pausedLoans: Number(loans.pausedLoans), averageInterestRate: Number(loans.averageInterestRate), weightedInterestRate: Number(loans.weightedInterestRate) } };
+    return { currency, metrics: { cashAvailable: Number(cash.cashAvailable), contributedCapital: Number(cash.contributedCapital), activeLoans: Number(loans.activeLoans), principalOutstanding: Number(loans.principalOutstanding), collectedIncome: Number(income.collected), accruedPending: Number(centsToAmount(pendingAccruedBaseCents)), expenses: Number(expense.expenses), netProfitCollected: Number(income.collected) - Number(expense.expenses), activeClients: Number(clients.activeClients), pausedLoans: Number(loans.pausedLoans), averageInterestRate: Number(loans.averageInterestRate), weightedInterestRate: Number(loans.weightedInterestRate) } };
   });
 
   app.get('/api/clients', { preHandler: authenticate }, async (request) => {
@@ -756,7 +873,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const connection=await pool.getConnection();try{
       const [rows]=await connection.execute("SELECT c.id,c.first_name AS firstName,c.last_name AS lastName,c.document_type AS documentType,c.document_number AS documentNumber,c.phone,c.country_code AS countryCode,c.email,c.address,DATE_FORMAT(c.birth_date,'%Y-%m-%d') AS birthDate,c.guarantor_client_id AS guarantorClientId,c.status,c.created_at AS createdAt,g.first_name AS guarantorFirstName,g.last_name AS guarantorLastName,g.document_type AS guarantorDocumentType,g.document_number AS guarantorDocumentNumber,g.phone AS guarantorPhone FROM clients c LEFT JOIN clients g ON g.id=c.guarantor_client_id WHERE c.id=?",[params.data.id]);
       const client=(rows as Array<Record<string,unknown>>)[0];if(!client)return reply.code(404).send({error:'No se encontró el cliente.'});
-      const [loans]=await connection.execute("SELECT l.id,l.product,l.principal,l.principal_outstanding,l.interest_rate AS monthlyRate,l.status,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.grace_days AS graceDays,l.currency,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_number AS documentNumber,(SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,(SELECT COALESCE(SUM(i.interest_accrued-i.interest_paid+i.late_interest_accrued+i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS incomePending FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.client_id=? AND l.status IN ('active','paused','paid') ORDER BY FIELD(l.status,'active','paused','paid'),l.created_at DESC,l.id DESC",[params.data.id]);
+      const [loans]=await connection.execute("SELECT l.id,l.product,l.principal,l.principal_outstanding,l.base_principal AS basePrincipal,l.base_principal_outstanding AS basePrincipalOutstanding,l.interest_rate AS monthlyRate,l.status,DATE_FORMAT(l.first_due_date,'%Y-%m-%d') AS firstDueDate,l.grace_days AS graceDays,l.currency,l.base_currency AS baseCurrency,l.exchange_rate AS exchangeRate,l.exchange_rate_mode AS exchangeRateMode,l.created_at AS createdAt,c.first_name AS firstName,c.last_name AS lastName,c.document_number AS documentNumber,(SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,(SELECT COALESCE(SUM(i.interest_accrued-i.interest_paid+i.late_interest_accrued+i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS incomePending FROM loans l JOIN clients c ON c.id=l.client_id WHERE l.client_id=? AND l.status IN ('active','paused','paid') ORDER BY FIELD(l.status,'active','paused','paid'),l.created_at DESC,l.id DESC",[params.data.id]);
       const [guarantees]=await connection.execute("SELECT id,loan_id AS loanId,guarantee_type AS guaranteeType,description,estimated_value AS estimatedValue,status,notes,DATE_FORMAT(created_at,'%Y-%m-%d %H:%i:%s') AS createdAt FROM client_guarantees WHERE client_id=? ORDER BY created_at DESC,id DESC",[params.data.id]);
       const loanItems=loans as Array<Record<string,unknown>>;const guarantor=client.guarantorClientId?{id:String(client.guarantorClientId),firstName:client.guarantorFirstName,lastName:client.guarantorLastName,documentType:client.guarantorDocumentType,documentNumber:client.guarantorDocumentNumber,phone:client.guarantorPhone}:null;
       const [allLoanRows]=await connection.execute('SELECT COUNT(*) AS total FROM loans WHERE client_id=?',[params.data.id]);
@@ -917,7 +1034,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/cash/movements', { preHandler: authenticate }, async (request) => {
     const q = z.object({ limit: z.coerce.number().int().min(1).max(100).default(20) }).safeParse(request.query);
-    const [rows] = await pool.execute('SELECT id,movement_type AS type,direction,amount,capital_component AS capitalComponent,current_interest_component AS currentInterest,late_interest_component AS lateInterest,penalty_component AS penalty,description,occurred_at AS occurredAt FROM cash_movements ORDER BY occurred_at DESC,id DESC LIMIT ?', [q.success ? q.data.limit : 20]);
+    const [rows] = await pool.execute('SELECT id,movement_type AS type,direction,amount,original_currency AS originalCurrency,original_amount AS originalAmount,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,capital_component AS capitalComponent,current_interest_component AS currentInterest,late_interest_component AS lateInterest,penalty_component AS penalty,description,occurred_at AS occurredAt FROM cash_movements ORDER BY occurred_at DESC,id DESC LIMIT ?', [q.success ? q.data.limit : 20]);
     return rows;
   });
 }
