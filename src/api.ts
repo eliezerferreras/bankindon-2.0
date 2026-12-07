@@ -234,3 +234,8 @@ export interface LoanDetailInstallment { id:string;number:number;dueDate:string;
 export interface LoanDetail { loan:Loan & {clientId:string;principalOutstanding:string;interestPeriod:string;frequency:string|null;dueDay:number|null;pausedDays:number;notes:string|null;documentType:string;phone:string;email:string|null;address:string|null};installments:LoanDetailInstallment[];payments:PaymentHistoryItem[];totalPaid:string;businessToday?:string }
 
 export interface PortfolioReport { currency:string; period:{from:string;to:string}; portfolio:Array<{product:Loan['product'];status:Loan['status']|'draft';loanCount:number;principalOriginated:number;principalOutstanding:number}>; collected:{capitalReturned:number;currentInterest:number;lateInterest:number;penalty:number;totalIncome:number}; expenses:{total:number;count:number;byCategory:Array<{category:string;total:number;count:number}>}; netProfitCollected:number; daily:Array<{date:string;collectedIncome:number;expenses:number}> }
+
+export interface AdvisorAction { label: string; kind: 'client'|'loan'|'pay'|'page'; clientId?: string; loanId?: string; page?: 'overview'|'loans'|'clients'|'payments'|'banki'|'reports'; prefillQuery?: string }
+export interface AdvisorMetric { label: string; value: string; note?: string }
+export interface AdvisorItem { title: string; subtitle: string; amount: string; note?: string; action?: AdvisorAction }
+export interface AdvisorResponse { intent: string; replyText: string; spokenText: string; metrics?: AdvisorMetric[]; items?: AdvisorItem[]; actions?: AdvisorAction[]; suggestions: string[] }

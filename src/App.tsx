@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { api, apiFile, setUnauthorizedHandler } from './api';
-import type { Client, ClientProfile, Loan, LoanDetail, Metrics, Movement, PortfolioReport, SessionUser, Settings, PaymentReceiptData, CurrentCycleInterestOption, PayoffOptionsData } from './api';
+import type { AdvisorAction, AdvisorResponse, Client, ClientProfile, Loan, LoanDetail, Metrics, Movement, PortfolioReport, SessionUser, Settings, PaymentReceiptData, CurrentCycleInterestOption, PayoffOptionsData } from './api';
 import { t } from './i18n';
 import type { Language, MessageKey } from './i18n';
 
@@ -111,7 +111,34 @@ useEffect(()=>setUnauthorizedHandler(()=>{setUser(null);setSettings(null);setMet
 const signOut=async()=>{try{await api('/api/auth/logout',{method:'POST'});}finally{setUser(null);setSettings(null);setMetrics(null);setPage('overview');}};
   if(booting)return <div className="startup"><div className="brand-icon">B</div><span>{tr('loading')}</span></div>;
   if(!user)return <Login language={language} onLogin={async current=>{setUser(current);setNotice('');try{await reloadWorkspace();}catch(error){onError(errorText(error,tr('error')));}}} error={notice}/>;
+  const [advisorLoan,setAdvisorLoan]=useState<Loan|null>(null);const [advisorPayLoan,setAdvisorPayLoan]=useState<Loan|null>(null);const [advisorReceipt,setAdvisorReceipt]=useState<PaymentReceiptData|null>(null);
   const choosePage=(next:Page)=>{setPage(next);setQuery('');setMobileMoreOpen(false);};
+  const handleAdvisorAction=async(action:AdvisorAction)=>{
+    if(action.kind==='page'&&action.page){
+      choosePage(action.page);
+      if(action.prefillQuery)setQuery(action.prefillQuery);
+      return;
+    }
+    if(action.kind==='client'){
+      choosePage('clients');
+      if(action.prefillQuery)setQuery(action.prefillQuery);
+      return;
+    }
+    if((action.kind==='loan'||action.kind==='pay')&&action.loanId){
+      try{
+        const result=await api<{items:Loan[]}>(`/api/loans?status=all&search=&limit=100`);
+        let found=result.items.find(item=>item.id===action.loanId);
+        if(!found){
+          const detail=await api<LoanDetail>(`/api/loans/${action.loanId}`);
+          found={...detail.loan,principal_outstanding:detail.loan.principalOutstanding,installmentCount:detail.installments.length,incomePending:'0.00'};
+        }
+        if(action.kind==='pay')setAdvisorPayLoan(found);
+        else setAdvisorLoan(found);
+      }catch(error){
+        onError(errorText(error,tr('error')));
+      }
+    }
+  };
   return <div className={`bankindon-app theme-${theme}`}>
     <aside className="side-rail"><div className="brand"><div className="brand-icon">B</div><div><strong>bankindon</strong><small>{msg(language,'brandTag')}</small></div></div>
       <div className="workspace-switch"><span className="workspace-mark">{initials(settings?.companyName??'BK')}</span><span><small>{tr('company')}</small><strong>{settings?.companyName??'Bankindon'}</strong></span><i>⌄</i></div>
@@ -124,11 +151,15 @@ const signOut=async()=>{try{await api('/api/auth/logout',{method:'POST'});}final
       {notice&&<div className="notice-bar" role="alert"><span><Icon name="alert"/>{notice}</span><button onClick={()=>setNotice('')}>×</button></div>}
       <div className="page-frame">{page==='overview'&&<Overview language={language} settings={settings} metrics={metrics} userName={user.name} onPage={choosePage} onError={onError}/>}{page==='clients'&&<ClientsPage language={language} role={user.role} currency={settings?.currency??'DOP'} settings={settings} query={query} onChanged={()=>void reloadWorkspace()} onError={onError}/ >}{page==='loans'&&<LoansPage language={language} currency={settings?.currency??'DOP'} settings={settings} role={user.role} query={query} onError={onError}/ >}{page==='payments'&&<PaymentsPage language={language} currency={settings?.currency??'DOP'} companyName={settings?.companyName??'Bankindon'} query={query} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='banki'&&<BankiPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} role={user.role} onError={onError} onChanged={()=>void reloadWorkspace()}/ >}{page==='reports'&&<ReportsPage language={language} currency={settings?.currency??'DOP'} metrics={metrics} onError={onError}/ >}{page==='settings'&&<SettingsPage language={language} settings={settings} user={user} onSave={setSettings} onError={onError}/ >}</div>
     </main><nav className="mobile-dock" aria-label={language==='es'?'Navegación principal':language==='fr'?'Navigation principale':'Main navigation'}>{nav.filter(item=>item.group==='work').map(item=><button key={item.id} className={page===item.id?'active':''} onClick={()=>choosePage(item.id)}><Icon name={item.icon}/><span>{msg(language,item.key)}</span></button>)}<button className={nav.some(item=>item.group==='manage'&&item.id===page)?'active':''} aria-expanded={mobileMoreOpen} onClick={()=>setMobileMoreOpen(open=>!open)}><span className="more-dots" aria-hidden="true">···</span><span>{language==='es'?'Más':language==='fr'?'Plus':'More'}</span></button>{mobileMoreOpen&&<div className="mobile-more-menu" role="menu">{nav.filter(item=>item.group==='manage').map(item=><button role="menuitem" key={item.id} className={page===item.id?'active':''} onClick={()=>choosePage(item.id)}><Icon name={item.icon}/><span>{msg(language,item.key)}</span></button>)}</div>}</nav>
+    <BankiVoiceAdvisor userName={user.name} role={user.role} language={language} onAction={action=>void handleAdvisorAction(action)} onError={onError}/>
+    {advisorLoan&&<LoanProfile loan={advisorLoan} language={language} currency={settings?.currency??'DOP'} role={user.role} companyName={settings?.companyName??'Bankindon'} onClose={()=>setAdvisorLoan(null)} onError={onError} onChanged={()=>void reloadWorkspace()}/>}
+    {advisorPayLoan&&<PaymentModal loan={advisorPayLoan} language={language} currency={settings?.currency??'DOP'} onClose={()=>setAdvisorPayLoan(null)} onCompleted={receipt=>{setAdvisorPayLoan(null);setAdvisorReceipt(receipt);void reloadWorkspace();}}/>}
+    {advisorReceipt&&<PaymentReceiptModal receipt={advisorReceipt} companyName={settings?.companyName??'Bankindon'} language={language} onSelectLoanForPayment={nextLoan=>{setAdvisorReceipt(null);setAdvisorPayLoan(nextLoan);}} onClose={()=>setAdvisorReceipt(null)}/>}
   </div>;
 }
 
 function NavButton({item,active,language,onClick}:{item:(typeof nav)[number];active:boolean;language:Language;onClick:()=>void}){return <button className={`nav-item ${active?'active':''}`} onClick={onClick}><Icon name={item.icon}/><span>{msg(language,item.key)}</span>{active&&<i/>}</button>}
-function Icon({name}:{name:string}){const paths:Record<string,ReactNode>={grid:<><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,loan:<><path d="M4 19V5.5A1.5 1.5 0 0 1 5.5 4H20v16H5.5A1.5 1.5 0 0 1 4 18.5"/><path d="M8 8h8M8 12h8M8 16h4"/></>,people:<><path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,payments:<><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="3"/></>,bank:<><path d="m3 9 9-6 9 6"/><path d="M4 10h16M5 10v8m4-8v8m6-8v8m4-8v8M3 21h18"/></>,report:<><path d="M4 19V5M4 19h17"/><path d="m7 15 4-4 3 2 6-7"/></>,settings:<><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.6-1.4-2.4L7.5 15a7 7 0 0 1 0-1.9l-1.4-1.2 1.4-2.4 1.7.6a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.6 1.4 2.4-1.4 1.2a7 7 0 0 1-.1 1.9Z" transform="translate(-1 -1)"/></>,search:<><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></>,globe:<><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></>,sun:<><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></>,moon:<path d="M20.6 15.3A8.5 8.5 0 0 1 8.7 3.4 8.5 8.5 0 1 0 20.6 15.3Z"/>,logout:<><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></>,alert:<><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></>,arrow:<><path d="M5 12h14M13 6l6 6-6 6"/></>,plus:<><path d="M12 5v14M5 12h14"/></>,clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,check:<path d="m5 12 4 4L19 6"/>,calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,percent:<><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></>};return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]??paths.grid}</svg>}
+function Icon({name}:{name:string}){const paths:Record<string,ReactNode>={grid:<><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,loan:<><path d="M4 19V5.5A1.5 1.5 0 0 1 5.5 4H20v16H5.5A1.5 1.5 0 0 1 4 18.5"/><path d="M8 8h8M8 12h8M8 16h4"/></>,people:<><path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2"/><circle cx="9.5" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,payments:<><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="3"/></>,bank:<><path d="m3 9 9-6 9 6"/><path d="M4 10h16M5 10v8m4-8v8m6-8v8m4-8v8M3 21h18"/></>,report:<><path d="M4 19V5M4 19h17"/><path d="m7 15 4-4 3 2 6-7"/></>,settings:<><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.6-1.4-2.4L7.5 15a7 7 0 0 1 0-1.9l-1.4-1.2 1.4-2.4 1.7.6a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.6 1.4 2.4-1.4 1.2a7 7 0 0 1-.1 1.9Z" transform="translate(-1 -1)"/></>,search:<><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></>,globe:<><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></>,sun:<><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></>,moon:<path d="M20.6 15.3A8.5 8.5 0 0 1 8.7 3.4 8.5 8.5 0 1 0 20.6 15.3Z"/>,logout:<><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></>,alert:<><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3h.01"/></>,arrow:<><path d="M5 12h14M13 6l6 6-6 6"/></>,plus:<><path d="M12 5v14M5 12h14"/></>,clock:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,check:<path d="m5 12 4 4L19 6"/>,calendar:<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,percent:<><line x1="19" y1="5" x2="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></>,mic:<><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3M8 22h8"/></>,volume:<><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></>};return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{paths[name]??paths.grid}</svg>}
 
 function PageHeading({eyebrow,title,description,action}:{eyebrow?:string;title:string;description?:string;action?:ReactNode}){return <div className="page-heading"><div>{eyebrow&&<div className="page-eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description&&<p>{description}</p>}</div>{action&&<div className="page-heading-action">{action}</div>}</div>}
 function Button({children,onClick,kind='secondary',disabled=false,type='button'}:{children:ReactNode;onClick?:()=>void;kind?:'primary'|'secondary'|'quiet'|'danger';disabled?:boolean;type?:'button'|'submit'}){return <button type={type} disabled={disabled} onClick={onClick} className={`button button-${kind}`}>{children}</button>}
@@ -828,4 +859,439 @@ function ReportsPage({language,currency,metrics,onError}:{language:Language;curr
 
 function SettingsPage({language,settings,user,onSave,onError}:{language:Language;settings:Settings|null;user:SessionUser;onSave:(settings:Settings)=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[success,setSuccess]=useState(false);const[error,setError]=useState('');const[users,setUsers]=useState<Array<Record<string,string>>>([]);const[showUser,setShowUser]=useState(false);useEffect(()=>{if(user.role==='admin')api<Array<Record<string,string>>>('/api/users').then(setUsers).catch(error=>onError(errorText(error,tr('error'))));},[user.role,language,onError]);const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setError('');const form=new FormData(event.currentTarget);try{const result=await api<Settings>('/api/settings',{method:'PUT',body:JSON.stringify({companyName:form.get('companyName'),currency:form.get('currency'),locale:form.get('locale'),timezone:form.get('timezone'),graceDaysDefault:Number(form.get('graceDaysDefault'))})});onSave(result);setSuccess(true);setTimeout(()=>setSuccess(false),2500);}catch(error){setError(errorText(error,tr('error')));}};return <div className="page-content"><PageHeading eyebrow="CUENTA · CONFIGURACIÓN" title={msg(language,'navSettings')} description="Preferencias por usuario y reglas generales de la empresa."/><div className="settings-layout"><Card><span className="page-eyebrow">{tr('preferences')}</span><h2>{user.name}</h2><div className="setting-line"><span>{tr('email')}</span><b>{user.email}</b></div><div className="setting-line"><span>{tr('role')}</span><b>{roleName(user.role,language)}</b></div><div className="setting-line"><span>{tr('language')}</span><b>{language==='es'?'Español':language==='en'?'English':'Français'}</b></div><div className="setting-line"><span>{tr('appearance')}</span><b>{user.theme==='light'?tr('light'):tr('dark')}</b></div><p className="subtle-copy">Idioma y tema se guardan en tu usuario en MySQL.</p></Card><Card><span className="page-eyebrow">{tr('companySettings')}</span><h2>{settings?.companyName??tr('company')}</h2>{user.role==='admin'?<form className="form-layout" onSubmit={submit}><Field label={tr('company')} name="companyName" required defaultValue={settings?.companyName}/><SelectField label={tr('currency')} name="currency" defaultValue={settings?.currency??'DOP'}><option value="DOP">DOP · RD$</option><option value="USD">USD · $</option><option value="EUR">EUR · €</option></SelectField><SelectField label={tr('language')} name="locale" defaultValue={settings?.locale??'es'}><option value="es">Español</option><option value="en">English</option><option value="fr">Français</option></SelectField><SelectField key={settings?.timezone??'America/Santo_Domingo'} label={tr('timezone')} name="timezone" defaultValue={settings?.timezone??'America/Santo_Domingo'}>{settings?.timezone&&!COMMON_TIMEZONES.some(([value])=>value===settings.timezone)&&!ALL_OTHER_TIMEZONES.includes(settings.timezone)&&<option value={settings.timezone}>{settings.timezone}</option>}<optgroup label={language==='es'?'Zonas frecuentes':language==='fr'?'Fuseaux fréquents':'Common timezones'}>{COMMON_TIMEZONES.map(([value,label])=><option key={value} value={value}>{label}</option>)}</optgroup>{ALL_OTHER_TIMEZONES.length>0&&<optgroup label={language==='es'?'Todas las zonas horarias (IANA)':language==='fr'?'Tous les fuseaux horaires (IANA)':'All timezones (IANA)'}>{ALL_OTHER_TIMEZONES.map(zone=><option key={zone} value={zone}>{zone}</option>)}</optgroup>}</SelectField><Field label={tr('graceDefault')} name="graceDaysDefault" type="number" min="0" defaultValue={String(settings?.graceDaysDefault??0)}/><FormError>{error}</FormError><div className="modal-actions"><span className="success-copy">{success?`✓ ${tr('success')}`:''}</span><Button kind="primary" type="submit">{tr('saveSettings')} <Icon name="arrow"/></Button></div></form>:<p>{msg(language,'administratorOnly')}</p>}</Card></div>{user.role==='admin'&&<Card className="users-card"><div className="section-title"><div><span className="page-eyebrow">SEGURIDAD DE ACCESO</span><h2>{tr('users')}</h2></div><Button kind="primary" onClick={()=>setShowUser(true)}><Icon name="plus"/>{tr('newUser')}</Button></div>{users.map(item=><div className="user-line" key={item.id}><span className="mini-avatar">{initials(item.name??'')}</span><div><b>{item.name}</b><small>{item.email} · {roleName(item.role as SessionUser['role'],language)}</small></div><span className={`state-tag ${item.status==='active'?'state-active':'state-muted'}`}>{item.status}</span></div>)}</Card>}{showUser&&<NewUserModal language={language} onClose={()=>setShowUser(false)} onCreated={()=>{setShowUser(false);api<Array<Record<string,string>>>('/api/users').then(setUsers);}} onError={onError}/>}</div>}
 function NewUserModal({language,onClose,onCreated,onError}:{language:Language;onClose:()=>void;onCreated:()=>void;onError:(message:string)=>void}){const tr=(key:Word)=>tx(language,key);const[error,setError]=useState('');const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();const form=new FormData(event.currentTarget);try{await api('/api/users',{method:'POST',body:JSON.stringify({name:form.get('name'),email:form.get('email'),password:form.get('password'),role:form.get('role'),language:form.get('language')})});onCreated();}catch(error){const text=errorText(error,tr('error'));setError(text);onError(text);}};return <Modal title={tr('newUser')} onClose={onClose}><form className="form-layout" onSubmit={submit}><Field label={tr('name')} name="name" required/><Field label={tr('email')} name="email" type="email" required/><Field label={tr('password')} name="password" type="password" min="12" required help={tr('minimumPassword')}/><SelectField label={tr('role')} name="role"><option value="collector">{tr('collector')}</option><option value="supervisor">{tr('supervisor')}</option><option value="admin">{tr('administrator')}</option></SelectField><SelectField label={tr('language')} name="language"><option value="es">Español</option><option value="en">English</option><option value="fr">Français</option></SelectField><FormError>{error}</FormError><div className="modal-actions"><Button onClick={onClose}>{tr('cancel')}</Button><Button type="submit" kind="primary">{tr('create')}</Button></div></form></Modal>}
+
+type SpeechRecognitionInstance = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstance;
+
+interface ChatEntry {
+  id: string;
+  sender: 'user' | 'advisor';
+  text: string;
+  data?: AdvisorResponse;
+}
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function BankiVoiceAdvisor({
+  userName,
+  role,
+  language,
+  onAction,
+  onError,
+}: {
+  userName: string;
+  role: SessionUser['role'];
+  language: Language;
+  onAction: (action: AdvisorAction) => void;
+  onError: (message: string) => void;
+}) {
+  const starterSuggestions = useMemo(() => {
+    if (language === 'en') {
+      return role === 'collector'
+        ? ['What is due today?', 'Who is overdue?', 'Currency summary', 'Portfolio summary']
+        : ['What is due today?', 'Who is overdue?', 'Currency summary', 'Cash and profit'];
+    }
+    if (language === 'fr') {
+      return role === 'collector'
+        ? ['Échéances du jour ?', 'Qui est en retard ?', 'Résumé par devise', 'Résumé portefeuille']
+        : ['Échéances du jour ?', 'Qui est en retard ?', 'Résumé par devise', 'Trésorerie et bénéfice'];
+    }
+    return role === 'collector'
+      ? ['¿Qué toca cobrar hoy?', '¿Quién está en mora?', 'Resumen DOP vs EUR', 'Resumen de cartera']
+      : ['¿Qué toca cobrar hoy?', '¿Quién está en mora?', 'Resumen DOP vs EUR', '¿Cuánto hay en caja?'];
+  }, [language, role]);
+
+  const welcomeText = language === 'es'
+    ? `¡Hola, ${userName}! Puedes hablarme tocando el micrófono o tocar una sugerencia para consultar cartera, cobros de hoy, mora o cualquier cliente.`
+    : language === 'fr'
+    ? `Bonjour, ${userName} ! Parlez au micro ou touchez une suggestion pour consulter les encaissements, les retards ou un client.`
+    : `Hello, ${userName}! Tap the microphone to talk or choose a quick question about collections, overdue loans, or any client.`;
+
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [handsFree, setHandsFree] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [entries, setEntries] = useState<ChatEntry[]>([
+    {
+      id: 'welcome',
+      sender: 'advisor',
+      text: welcomeText,
+      data: {
+        intent: 'HELP',
+        replyText: welcomeText,
+        spokenText: welcomeText,
+        suggestions: starterSuggestions,
+      },
+    },
+  ]);
+
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const listEndRef = useRef<HTMLDivElement>(null);
+  const stateRef = useRef({ open, voiceEnabled, handsFree });
+  stateRef.current = { open, voiceEnabled, handsFree };
+
+  const speechSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
+  const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  useEffect(() => {
+    if (open) {
+      listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [entries, open]);
+
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeaking(false);
+  }, []);
+
+  const stopListening = useCallback(() => {
+    try {
+      recognitionRef.current?.abort();
+    } catch {}
+    recognitionRef.current = null;
+    setListening(false);
+  }, []);
+
+  useEffect(() => () => {
+    stopListening();
+    stopSpeaking();
+  }, [stopListening, stopSpeaking]);
+
+  const startListeningRef = useRef<() => void>(() => {});
+
+  const speakResponse = useCallback((text: string, autoContinueVoice: boolean) => {
+    if (!ttsSupported || !text.trim()) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    const targetLang = language === 'es' ? 'es-ES' : language === 'fr' ? 'fr-FR' : 'en-US';
+    utterance.lang = targetLang;
+    utterance.rate = 1.02;
+    const voices = window.speechSynthesis.getVoices();
+    const matchVoice = voices.find((v) => v.lang.toLowerCase().startsWith(language));
+    if (matchVoice) utterance.voice = matchVoice;
+    setSpeaking(true);
+    utterance.onend = () => {
+      setSpeaking(false);
+      if (autoContinueVoice && stateRef.current.open && stateRef.current.handsFree) {
+        setTimeout(() => startListeningRef.current(), 220);
+      }
+    };
+    utterance.onerror = () => setSpeaking(false);
+    window.speechSynthesis.speak(utterance);
+  }, [language, ttsSupported]);
+
+  const askAdvisor = useCallback(async (rawText: string, fromVoice: boolean) => {
+    const clean = rawText.trim();
+    if (!clean || busy) return;
+    setBusy(true);
+    setVoiceNotice('');
+    setInput('');
+    const userEntry: ChatEntry = { id: `u-${Date.now()}`, sender: 'user', text: clean };
+    setEntries((prev) => [...prev, userEntry]);
+
+    try {
+      const response = await api<AdvisorResponse>('/api/chat-advisor', {
+        method: 'POST',
+        body: JSON.stringify({ message: clean }),
+      });
+      const advisorEntry: ChatEntry = {
+        id: `a-${Date.now()}`,
+        sender: 'advisor',
+        text: response.replyText,
+        data: response,
+      };
+      setEntries((prev) => [...prev, advisorEntry]);
+      if (stateRef.current.voiceEnabled || fromVoice) {
+        speakResponse(response.spokenText || response.replyText, fromVoice);
+      }
+    } catch (error) {
+      const message = errorText(error, tx(language, 'error'));
+      setVoiceNotice(message);
+      onError(message);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, language, onError, speakResponse]);
+
+  const startListening = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceNotice(
+        language === 'es'
+          ? 'Tu navegador no soporta micrófono por voz. Usa Chrome o Edge, o escribe tu consulta.'
+          : 'Voice input is not supported in this browser. Use Chrome or Edge, or type your query.',
+      );
+      return;
+    }
+    stopSpeaking();
+    stopListening();
+    setVoiceNotice('');
+    try {
+      const recognition = new Ctor();
+      recognition.lang = language === 'es' ? 'es-DO' : language === 'fr' ? 'fr-FR' : 'en-US';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.maxAlternatives = 1;
+      let latestTranscript = '';
+
+      recognition.onresult = (event) => {
+        let combined = '';
+        let hasFinal = false;
+        for (let i = 0; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          combined += res[0]?.transcript ?? '';
+          if (res.isFinal) hasFinal = true;
+        }
+        latestTranscript = combined.trim();
+        setInput(latestTranscript);
+        if (hasFinal && latestTranscript) {
+          stopListening();
+          void askAdvisor(latestTranscript, true);
+        }
+      };
+
+      recognition.onerror = (event) => {
+        setListening(false);
+        recognitionRef.current = null;
+        if (event.error === 'not-allowed') {
+          setVoiceNotice('Permite acceso al micrófono en el navegador para hablar con Banki.');
+        } else if (event.error === 'no-speech') {
+          setVoiceNotice('No escuché ninguna consulta. Toca el micrófono e intenta de nuevo.');
+        }
+      };
+
+      recognition.onend = () => {
+        setListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      setListening(true);
+      recognition.start();
+    } catch {
+      setListening(false);
+      setVoiceNotice('No se pudo activar el micrófono.');
+    }
+  }, [askAdvisor, language, stopListening, stopSpeaking]);
+
+  startListeningRef.current = startListening;
+
+  const latestSuggestions = entries[entries.length - 1]?.data?.suggestions ?? starterSuggestions;
+
+  const handleClose = () => {
+    stopListening();
+    stopSpeaking();
+    setOpen(false);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`advisor-fab ${listening ? 'is-listening' : ''} ${speaking ? 'is-speaking' : ''}`}
+        onClick={() => (open ? handleClose() : setOpen(true))}
+        aria-label="Asistente Banki"
+        title="Asistente Banki · Voz y consultas"
+      >
+        <Icon name="mic"/>
+        <span>{listening ? 'Escuchando…' : 'Asistente Banki'}</span>
+      </button>
+
+      {open && (
+        <section className="advisor-drawer" aria-label="Asistente Banki">
+          <header className="advisor-head">
+            <div className="advisor-head-title">
+              <span className={`advisor-badge ${listening || speaking ? 'pulse' : ''}`}><Icon name="mic"/></span>
+              <div>
+                <strong>Asistente Banki</strong>
+                <small>{listening ? 'Escuchando tu voz…' : speaking ? 'Respondiendo por voz…' : 'Consultas rápidas · Voz y texto'}</small>
+              </div>
+            </div>
+            <div className="advisor-head-controls">
+              {speaking && (
+                <button type="button" className="advisor-mini-btn stop" onClick={stopSpeaking} title="Detener voz">
+                  ⏹ Detener
+                </button>
+              )}
+              {ttsSupported && (
+                <button
+                  type="button"
+                  className={`advisor-mini-btn ${voiceEnabled ? 'active' : ''}`}
+                  onClick={() => {
+                    if (voiceEnabled) stopSpeaking();
+                    setVoiceEnabled((v) => !v);
+                  }}
+                  title={voiceEnabled ? 'Silenciar voz' : 'Activar voz'}
+                >
+                  <Icon name="volume"/> {voiceEnabled ? 'Voz' : 'Mudo'}
+                </button>
+              )}
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={`advisor-mini-btn ${handsFree ? 'active' : ''}`}
+                  onClick={() => setHandsFree((h) => !h)}
+                  title="Seguir escuchando automáticamente tras responder"
+                >
+                  Conversación
+                </button>
+              )}
+              <button type="button" className="modal-close" onClick={handleClose} aria-label={tx(language, 'cancel')}>×</button>
+            </div>
+          </header>
+
+          <div className="advisor-messages">
+            {entries.map((entry) => (
+              <div key={entry.id} className={`advisor-msg ${entry.sender}`}>
+                <div className="advisor-bubble">
+                  <p>{entry.text}</p>
+                  {entry.sender === 'advisor' && ttsSupported && (
+                    <button
+                      type="button"
+                      className="advisor-speak-link"
+                      onClick={() => (speaking ? stopSpeaking() : speakResponse(entry.data?.spokenText || entry.text, false))}
+                    >
+                      <Icon name="volume"/> {speaking ? 'Silenciar' : 'Escuchar'}
+                    </button>
+                  )}
+
+                  {entry.data?.metrics && entry.data.metrics.length > 0 && (
+                    <div className="advisor-metrics-grid">
+                      {entry.data.metrics.map((metric, idx) => (
+                        <div key={idx} className="advisor-metric-card">
+                          <small>{metric.label}</small>
+                          <strong>{metric.value}</strong>
+                          {metric.note && <span>{metric.note}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {entry.data?.items && entry.data.items.length > 0 && (
+                    <div className="advisor-item-list">
+                      {entry.data.items.map((item, idx) => (
+                        <div key={idx} className="advisor-item-row">
+                          <div>
+                            <b>{item.title}</b>
+                            <small>{item.subtitle}{item.note ? ` · ${item.note}` : ''}</small>
+                          </div>
+                          <strong>{item.amount}</strong>
+                          {item.action && (
+                            <Button
+                              kind="quiet"
+                              onClick={() => {
+                                handleClose();
+                                onAction(item.action!);
+                              }}
+                            >
+                              {item.action.label}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {entry.data?.actions && entry.data.actions.length > 0 && (
+                    <div className="advisor-actions-row">
+                      {entry.data.actions.map((action, idx) => (
+                        <Button
+                          key={idx}
+                          kind="secondary"
+                          onClick={() => {
+                            handleClose();
+                            onAction(action);
+                          }}
+                        >
+                          {action.label} <Icon name="arrow"/>
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            {busy && (
+              <div className="advisor-msg advisor">
+                <div className="advisor-bubble"><p>{tx(language, 'loading')}</p></div>
+              </div>
+            )}
+            <div ref={listEndRef}/>
+          </div>
+
+          {voiceNotice && <div className="advisor-notice">{voiceNotice}</div>}
+
+          <div className="advisor-suggestions">
+            {latestSuggestions.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={busy}
+                onClick={() => void askAdvisor(chip, false)}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          <form
+            className="advisor-composer"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void askAdvisor(input, false);
+            }}
+          >
+            {speechSupported && (
+              <button
+                type="button"
+                className={`advisor-mic-btn ${listening ? 'listening' : ''}`}
+                onClick={() => (listening ? stopListening() : startListening())}
+                disabled={busy}
+                title={listening ? 'Detener micrófono' : 'Hablar por micrófono'}
+                aria-label={listening ? 'Detener micrófono' : 'Hablar por micrófono'}
+              >
+                <Icon name="mic"/>
+              </button>
+            )}
+            <input
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              placeholder={listening ? 'Escuchando… habla ahora' : 'Pregunta por mora, cobros de hoy o cliente…'}
+              disabled={busy}
+            />
+            <Button kind="primary" type="submit" disabled={busy || !input.trim()}>
+              <Icon name="arrow"/>
+            </Button>
+          </form>
+        </section>
+      )}
+    </>
+  );
+}
+
 

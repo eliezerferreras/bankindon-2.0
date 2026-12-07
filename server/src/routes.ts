@@ -10,6 +10,7 @@ import { runAccrualCycleForLoan } from './accrual.js';
 import { checkLoginThrottle, clearLoginFailures, recordLoginAttempt } from './login-throttle.js';
 import { clientImportHeaderMap, documentKey, parseCsvDocument } from './client-import.js';
 import { decryptDocument, documentSha256, encryptDocument } from './document-crypto.js';
+import { answerAdvisorQuestion } from './chat-advisor.js';
 
 const loginSchema = z.object({ email: z.string().email().max(190), password: z.string().min(1).max(200) });
 const clientSchema = z.object({ firstName: z.string().trim().min(1).max(100), lastName: z.string().trim().min(1).max(120), documentType: z.string().trim().min(1).max(40), documentNumber: z.string().trim().min(1).max(60), phone: z.string().trim().min(1).max(40), countryCode:z.enum(['DO','ES','US','OT']).default('DO'), email: z.union([z.string().email().max(190), z.literal('')]).optional(), address: z.string().max(500).optional() });
@@ -1038,5 +1039,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const q = z.object({ limit: z.coerce.number().int().min(1).max(100).default(20) }).safeParse(request.query);
     const [rows] = await pool.execute('SELECT id,movement_type AS type,direction,amount,original_currency AS originalCurrency,original_amount AS originalAmount,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,capital_component AS capitalComponent,current_interest_component AS currentInterest,late_interest_component AS lateInterest,penalty_component AS penalty,description,occurred_at AS occurredAt FROM cash_movements ORDER BY occurred_at DESC,id DESC LIMIT ?', [q.success ? q.data.limit : 20]);
     return rows;
+  });
+
+  app.post('/api/chat-advisor', { preHandler: authenticate }, async (request, reply) => {
+    const parsed = z.object({ message: z.string().trim().min(1).max(300) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Escribe o di una consulta válida.' });
+    return answerAdvisorQuestion({
+      message: parsed.data.message,
+      role: request.user!.role,
+      language: request.user!.language,
+    });
   });
 }

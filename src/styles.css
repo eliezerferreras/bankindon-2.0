@@ -650,4 +650,243 @@
   .client-active-loan-item { flex-wrap: wrap; }
 }
 
+/* ==============================================================================
+ * ASISTENTE BANKI (VOZ Y CONSULTAS DETERMINISTICAS)
+ * ============================================================================== */
+.advisor-fab {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line, rgba(212, 168, 83, 0.45));
+  background: var(--surface-2);
+  color: var(--ink);
+  font: 600 13px Manrope, sans-serif;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.advisor-fab svg { width: 18px; height: 18px; color: var(--accent-ink); }
+.advisor-fab:hover { transform: translateY(-2px); border-color: var(--accent-ink); }
+.advisor-fab.is-listening,
+.advisor-fab.is-speaking {
+  border-color: var(--accent-ink);
+  box-shadow: 0 0 0 4px rgba(212, 168, 83, 0.22), 0 12px 32px rgba(0, 0, 0, 0.32);
+}
+
+.advisor-drawer {
+  position: fixed;
+  right: 22px;
+  bottom: 76px;
+  z-index: 95;
+  width: min(440px, calc(100vw - 28px));
+  height: min(640px, calc(100vh - 110px));
+  display: grid;
+  grid-template-rows: auto 1fr auto auto auto;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.advisor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.advisor-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.advisor-head-title strong { display: block; font-size: 14px; color: var(--ink); }
+.advisor-head-title small { display: block; font-size: 11px; color: var(--soft); }
+.advisor-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(212, 168, 83, 0.14);
+  color: var(--accent-ink);
+}
+.advisor-badge svg { width: 17px; height: 17px; }
+.advisor-badge.pulse { box-shadow: 0 0 0 4px rgba(212, 168, 83, 0.25); }
+
+.advisor-head-controls { display: flex; align-items: center; gap: 6px; }
+.advisor-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.advisor-mini-btn svg { width: 13px; height: 13px; }
+.advisor-mini-btn.active { border-color: var(--accent-ink); color: var(--accent-ink); }
+.advisor-mini-btn.stop { border-color: #e55353; color: #e55353; }
+
+.advisor-messages {
+  padding: 14px;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.advisor-msg { display: flex; }
+.advisor-msg.user { justify-content: flex-end; }
+.advisor-msg.advisor { justify-content: flex-start; }
+
+.advisor-bubble {
+  max-width: 92%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  display: grid;
+  gap: 8px;
+}
+.advisor-msg.user .advisor-bubble {
+  background: rgba(212, 168, 83, 0.16);
+  border-color: rgba(212, 168, 83, 0.35);
+}
+.advisor-bubble p { margin: 0; }
+
+.advisor-speak-link {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.advisor-speak-link svg { width: 13px; height: 13px; }
+.advisor-speak-link:hover { color: var(--accent-ink); }
+
+.advisor-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.advisor-metric-card {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  display: grid;
+  gap: 2px;
+}
+.advisor-metric-card small { font-size: 10px; color: var(--soft); }
+.advisor-metric-card strong { font-size: 13px; color: var(--accent-ink); }
+.advisor-metric-card span { font-size: 10px; color: var(--muted); }
+
+.advisor-item-list { display: grid; gap: 6px; }
+.advisor-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+}
+.advisor-item-row > div { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.advisor-item-row b { font-size: 12px; color: var(--ink); }
+.advisor-item-row small { font-size: 11px; color: var(--soft); }
+.advisor-item-row > strong { font-size: 12px; color: var(--accent-ink); white-space: nowrap; }
+
+.advisor-actions-row { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.advisor-notice {
+  padding: 6px 14px;
+  font-size: 11px;
+  color: var(--accent-ink);
+  background: rgba(212, 168, 83, 0.1);
+  border-top: 1px solid var(--line);
+}
+
+.advisor-suggestions {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.advisor-suggestions button {
+  white-space: nowrap;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.advisor-suggestions button:hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+
+.advisor-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-1);
+}
+.advisor-composer input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.advisor-mic-btn {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.advisor-mic-btn svg { width: 18px; height: 18px; }
+.advisor-mic-btn.listening {
+  border-color: #e55353;
+  background: rgba(229, 83, 83, 0.16);
+  color: #e55353;
+}
+
+@media (max-width: 760px) {
+  .advisor-fab { bottom: 78px; right: 14px; padding: 10px 14px; }
+  .advisor-drawer { right: 8px; left: 8px; width: auto; bottom: 78px; height: min(74vh, 600px); }
+}
+
 
