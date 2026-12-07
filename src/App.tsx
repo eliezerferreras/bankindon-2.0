@@ -96,7 +96,7 @@ const ALL_OTHER_TIMEZONES: string[] = (() => {
 })();
 
 export default function App(){
-  const [user,setUser]=useState<SessionUser|null>(null);const [settings,setSettings]=useState<Settings|null>(null);const [metrics,setMetrics]=useState<Metrics|null>(null);const [page,setPage]=useState<Page>('overview');const [booting,setBooting]=useState(true);const [notice,setNotice]=useState('');const [query,setQuery]=useState('');const [mobileMoreOpen,setMobileMoreOpen]=useState(false);const [mobileSearchOpen,setMobileSearchOpen]=useState(false);const searchRef=useRef<HTMLInputElement>(null);
+  const [user,setUser]=useState<SessionUser|null>(null);const [settings,setSettings]=useState<Settings|null>(null);const [metrics,setMetrics]=useState<Metrics|null>(null);const [page,setPage]=useState<Page>('overview');const [booting,setBooting]=useState(true);const [notice,setNotice]=useState('');const [query,setQuery]=useState('');const [mobileMoreOpen,setMobileMoreOpen]=useState(false);const [mobileSearchOpen,setMobileSearchOpen]=useState(false);const searchRef=useRef<HTMLInputElement>(null);const [advisorLoan,setAdvisorLoan]=useState<Loan|null>(null);const [advisorPayLoan,setAdvisorPayLoan]=useState<Loan|null>(null);const [advisorReceipt,setAdvisorReceipt]=useState<PaymentReceiptData|null>(null);
   const language=user?.language??'es';const theme=user?.theme??'dark';const tr=(key:Word)=>tx(language,key);
   const reloadWorkspace=useCallback(async()=>{const [setting,dashboard]=await Promise.all([api<Settings>('/api/settings'),api<{metrics:Metrics}>('/api/dashboard')]);setSettings(setting);setMetrics(dashboard.metrics);},[]);
   useEffect(()=>{document.documentElement.lang=language;document.documentElement.dataset.theme=theme;},[language,theme]);
@@ -111,7 +111,6 @@ useEffect(()=>setUnauthorizedHandler(()=>{setUser(null);setSettings(null);setMet
 const signOut=async()=>{try{await api('/api/auth/logout',{method:'POST'});}finally{setUser(null);setSettings(null);setMetrics(null);setPage('overview');}};
   if(booting)return <div className="startup"><div className="brand-icon">B</div><span>{tr('loading')}</span></div>;
   if(!user)return <Login language={language} onLogin={async current=>{setUser(current);setNotice('');try{await reloadWorkspace();}catch(error){onError(errorText(error,tr('error')));}}} error={notice}/>;
-  const [advisorLoan,setAdvisorLoan]=useState<Loan|null>(null);const [advisorPayLoan,setAdvisorPayLoan]=useState<Loan|null>(null);const [advisorReceipt,setAdvisorReceipt]=useState<PaymentReceiptData|null>(null);
   const choosePage=(next:Page)=>{setPage(next);setQuery('');setMobileMoreOpen(false);};
   const handleAdvisorAction=async(action:AdvisorAction)=>{
     if(action.kind==='page'&&action.page){
