@@ -298,7 +298,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         breakdown:allocMap.get(String(p.id))??{capital:'0.00',currentInterest:'0.00',lateInterest:'0.00',penalty:'0.00'}
       }));
       const totalPaid=String((paidRows as Array<{paid:string}>)[0]?.paid??'0.00');
-      return {loan:{...loan,id:String(loan.id),firstDueDate:dateOnly(loan.firstDueDate as string|Date),createdAt:loan.createdAt},installments,payments:enrichedPayments,totalPaid};
+      const [settingsRows]=await connection.query('SELECT timezone FROM company_settings WHERE id=1');
+      const businessToday=businessDate((settingsRows as Array<{timezone:string}>)[0]?.timezone??'America/Santo_Domingo');
+      return {loan:{...loan,id:String(loan.id),firstDueDate:dateOnly(loan.firstDueDate as string|Date),createdAt:loan.createdAt},installments,payments:enrichedPayments,totalPaid,businessToday};
     } finally { connection.release(); }
   });
 
