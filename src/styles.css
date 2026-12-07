@@ -830,9 +830,11 @@
   gap: 6px;
   padding: 8px 12px;
   overflow-x: auto;
+  scrollbar-width: none;
   border-top: 1px solid var(--line);
   background: var(--surface-2);
 }
+.advisor-suggestions::-webkit-scrollbar { display: none; }
 .advisor-suggestions button {
   white-space: nowrap;
   padding: 6px 10px;
@@ -886,7 +888,27 @@
 
 @media (max-width: 760px) {
   .advisor-fab { bottom: 78px; right: 14px; padding: 10px 14px; }
-  .advisor-drawer { right: 8px; left: 8px; width: auto; bottom: 78px; height: min(74vh, 600px); }
+  .advisor-drawer {
+    inset: max(8px, env(safe-area-inset-top)) 0 0;
+    width: auto;
+    height: auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    border-radius: 18px 18px 0 0;
+  }
+  .advisor-head { padding: 10px 12px; }
+  .advisor-head-controls { gap: 4px; }
+  .advisor-mini-btn { min-height: 40px; padding: 6px 9px; }
+  .advisor-messages { padding: 12px; overscroll-behavior: contain; }
+  .advisor-bubble { max-width: 96%; font-size: 14px; }
+  .advisor-item-row { align-items: flex-start; flex-wrap: wrap; padding: 10px; }
+  .advisor-item-row > div { flex-basis: calc(100% - 12px); }
+  .advisor-item-row > strong { margin-left: 2px; }
+  .advisor-item-row .button { min-height: 42px; margin-left: auto; }
+  .advisor-suggestions { padding: 9px 10px; scroll-snap-type: x proximity; }
+  .advisor-suggestions button { min-height: 40px; scroll-snap-align: start; }
+  .advisor-composer { gap: 7px; padding: 9px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .advisor-composer input { min-height: 44px; font-size: 16px; }
+  .advisor-composer .button, .advisor-mic-btn { width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; }
 }
 
 

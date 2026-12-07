@@ -906,21 +906,21 @@ function BankiVoiceAdvisor({
   const starterSuggestions = useMemo(() => {
     if (language === 'en') {
       return role === 'collector'
-        ? ['What is due today?', 'Who is overdue?', 'Currency summary', 'Portfolio summary']
-        : ['What is due today?', 'Who is overdue?', 'Currency summary', 'Cash and profit'];
+        ? ['What is due today?', 'What is due this week?', 'Who is overdue?', 'Portfolio summary']
+        : ['What is due today?', 'What is due this week?', 'Who is overdue?', 'Cash and profit'];
     }
     if (language === 'fr') {
       return role === 'collector'
-        ? ['Échéances du jour ?', 'Qui est en retard ?', 'Résumé par devise', 'Résumé portefeuille']
-        : ['Échéances du jour ?', 'Qui est en retard ?', 'Résumé par devise', 'Trésorerie et bénéfice'];
+        ? ['Échéances du jour ?', 'Échéances cette semaine ?', 'Qui est en retard ?', 'Résumé portefeuille']
+        : ['Échéances du jour ?', 'Échéances cette semaine ?', 'Qui est en retard ?', 'Trésorerie et bénéfice'];
     }
     return role === 'collector'
-      ? ['¿Qué toca cobrar hoy?', '¿Quién está en mora?', 'Resumen DOP vs EUR', 'Resumen de cartera']
-      : ['¿Qué toca cobrar hoy?', '¿Quién está en mora?', 'Resumen DOP vs EUR', '¿Cuánto hay en caja?'];
+      ? ['¿Qué toca cobrar hoy?', '¿Qué vence esta semana?', '¿Quién está en mora?', 'Resumen de cartera']
+      : ['¿Qué toca cobrar hoy?', '¿Qué vence esta semana?', '¿Quién está en mora?', '¿Cuánto hay en caja?'];
   }, [language, role]);
 
   const welcomeText = language === 'es'
-    ? `¡Hola, ${userName}! Puedes hablarme tocando el micrófono o tocar una sugerencia para consultar cartera, cobros de hoy, mora o cualquier cliente.`
+    ? `¡Hola, ${userName}! Pregúntame quién está en mora, qué vence esta semana o pide el detalle completo de un préstamo por nombre o número.`
     : language === 'fr'
     ? `Bonjour, ${userName} ! Parlez au micro ou touchez une suggestion pour consulter les encaissements, les retards ou un client.`
     : `Hello, ${userName}! Tap the microphone to talk or choose a quick question about collections, overdue loans, or any client.`;
@@ -1280,7 +1280,7 @@ function BankiVoiceAdvisor({
             <input
               value={input}
               onChange={(event) => setInput(event.target.value)}
-              placeholder={listening ? 'Escuchando… habla ahora' : 'Pregunta por mora, cobros de hoy o cliente…'}
+              placeholder={listening ? 'Escuchando… habla ahora' : 'Pregunta por mora, vencimientos o un préstamo…'}
               disabled={busy}
             />
             <Button kind="primary" type="submit" disabled={busy || !input.trim()}>

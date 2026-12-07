@@ -65,8 +65,15 @@ const STOP_WORDS = new Set([
   'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'de', 'del', 'al', 'a',
   'en', 'por', 'para', 'con', 'sin', 'sobre', 'que', 'me', 'te', 'se', 'le', 'les',
   'mi', 'mis', 'su', 'sus', 'es', 'son', 'hay', 'tengo', 'tenemos', 'ver', 'favor', 'porfavor',
-  'cartera', 'portafolio', 'calle', 'resumen',
+  'cartera', 'portafolio', 'calle', 'resumen', 'todo', 'toda', 'todos', 'todas', 'detalle', 'detalles',
+  'completo', 'completa', 'completos', 'completas', 'informacion', 'dame', 'mostrar', 'muestra', 'muestreme',
+  'explica', 'explicame', 'decir', 'lista', 'listado', 'quisiera', 'the', 'of', 'for', 'my', 'me', 'what',
+  'is', 'this', 'next', 'week', 'today', 'full', 'detail', 'details', 'loan', 'loans', 'client', 'please', 'show', 'tell',
+  'echeance', 'echeances', 'cette', 'semaine', 'qui', 'est', 'en', 'retard', 'pret', 'prets', 'complet',
   'euros', 'euro', 'eur', 'pesos', 'peso', 'dominicanos', 'dop', 'dolares', 'dolar', 'usd',
+  'don', 'dona', 'senor', 'senora', 'consulta', 'consultar', 'porfavor', 'proximo', 'proxima',
+  'vencimiento', 'vencimientos', 'vencidas', 'vencidos', 'mora', 'atrasada', 'atrasadas', 'atrasado', 'atrasados',
+  'tiene', 'tienen', 'señor', 'señora',
 ]);
 
 export function normalizeQueryText(input: string): string {
@@ -97,7 +104,7 @@ export function extractLoanId(rawQuery: string): string | null {
 }
 
 export function extractTimeHorizon(norm: string): 'today' | 'week' {
-  if (/\b(semana|7 dias|proximos dias|semana que viene)\b/.test(norm)) return 'week';
+  if (/\b(semana|7 dias|proximos dias|semana que viene|this week|next week|next 7 days|cette semaine)\b/.test(norm)) return 'week';
   return 'today';
 }
 
@@ -105,7 +112,7 @@ export function extractClientSearchTerms(rawQuery: string): string[] {
   const norm = normalizeQueryText(rawQuery);
   return norm
     .split(' ')
-    .filter((token) => token.length >= 2 && !STOP_WORDS.has(token) && !/^\d+$/.test(token));
+    .filter((token) => (token.length >= 2 || /^\d{3,}$/.test(token)) && !STOP_WORDS.has(token));
 }
 
 export function detectAdvisorIntent(rawQuery: string): AdvisorIntent {
@@ -117,14 +124,14 @@ export function detectAdvisorIntent(rawQuery: string): AdvisorIntent {
   const hasHelpPhrase = /^(?:hola|buenos dias|buenas tardes|buenas noches|ayuda|help|menu|que puedes hacer|como funciona|gracias)[a-z\s]*$/.test(norm);
   if (hasHelpPhrase) return 'HELP';
 
-  const hasClientPossessive = /\b(?:como va|cuanto debe|saldo de|estado de|historial de|pagos de|prestamo de|prestamos de|ficha de|cliente)\b/.test(norm);
+  const hasClientPossessive = /\b(?:como va|cuanto debe|saldo de|estado de|historial de|pagos de|prestamo de|prestamos de|ficha de|proximo vencimiento de|vencimiento de|tiene cuotas en mora|tiene cuotas vencidas|cuotas vencidas de|cuotas en mora de|loan (?:of|for)|details? (?:of|for)|pret de|pret pour)\b/.test(norm);
   const terms = extractClientSearchTerms(rawQuery);
 
-  if (/\b(moros[oa]s?|mora|atrasad[oa]s?|atrasos?|vencid[oa]s?|quien debe)\b/.test(norm) && !hasClientPossessive) {
+  if (/\b(moros[oa]s?|mora|atrasad[oa]s?|atrasos?|vencid[oa]s?|quien debe|overdue|late|retard|impaye|impayes)\b/.test(norm) && !hasClientPossessive) {
     return 'OVERDUE_ANALYSIS';
   }
 
-  if (/\b(cobrar|toca cobrar|vencen?|vencimientos?|gracia|agenda|esta semana|para hoy|de hoy)\b/.test(norm) && !hasClientPossessive) {
+  if (/\b(cobrar|toca cobrar|vencen?|vencimientos?|gracia|agenda|esta semana|para hoy|de hoy|due|today|this week|next week|echeance|echeances|a venir)\b/.test(norm) && !hasClientPossessive) {
     return 'TODAY_COLLECTIONS';
   }
 
@@ -247,7 +254,7 @@ function defaultSuggestions(language: AdvisorLanguage, role: UserRole): string[]
     const base = ['Échéances du jour ?', 'Qui est en retard ?', 'Résumé par devise'];
     return role === 'collector' ? [...base, 'Résumé portefeuille'] : [...base, 'Trésorerie et bénéfice'];
   }
-  const base = ['¿Qué toca cobrar hoy?', '¿Quién está en mora?', 'Resumen DOP vs EUR'];
+  const base = ['¿Qué toca cobrar hoy?', '¿Qué vence esta semana?', '¿Quién está en mora?'];
   return role === 'collector' ? [...base, 'Resumen de cartera'] : [...base, '¿Cuánto hay en caja?'];
 }
 
@@ -270,8 +277,8 @@ function helpResponse(language: AdvisorLanguage, role: UserRole): AdvisorRespons
   }
   return {
     intent: 'HELP',
-    replyText: 'Soy el Asistente Banki. Pregúntame hablando o escribiendo sobre cobros de hoy, clientes en mora, resumen por moneda (DOP vs EUR), caja o el estado de cualquier cliente.',
-    spokenText: 'Hola. Pregúntame qué toca cobrar hoy, quién está en mora, el resumen por moneda o el estado de cualquier cliente.',
+    replyText: 'Soy el Asistente Banki. Pregúntame qué clientes están en mora, qué cuotas vencen en los próximos siete días, o pide el detalle completo de un préstamo por nombre o número. También consulto cartera, monedas y caja.',
+    spokenText: 'Hola. Pregúntame quién está en mora, qué vence esta semana o dime el nombre de un cliente para consultar sus préstamos.',
     suggestions: defaultSuggestions(language, role),
   };
 }
@@ -430,8 +437,7 @@ async function handleOverdueAnalysis(ctx: SettingsContext, language: AdvisorLang
     JOIN clients c ON c.id = l.client_id
     WHERE l.status = 'active' AND i.status = 'overdue'
     GROUP BY l.id, c.id
-    ORDER BY oldestDueDate ASC, dueLoanAmount DESC
-    LIMIT 15`,
+    ORDER BY oldestDueDate ASC, dueLoanAmount DESC`,
   );
 
   const items = rows as Array<{
@@ -456,7 +462,7 @@ async function handleOverdueAnalysis(ctx: SettingsContext, language: AdvisorLang
       replyText: '¡Excelente noticia! No tienes ningún préstamo en mora al día de hoy.',
       spokenText: 'Excelente, no tienes ningún préstamo en mora al día de hoy.',
       actions: [{ label: '¿Qué vence esta semana?', kind: 'page', page: 'loans' }],
-      suggestions: ['¿Qué toca cobrar hoy?', 'Resumen de cartera'],
+      suggestions: ['¿Qué toca cobrar hoy?', '¿Qué vence esta semana?', '¿Quién está en mora?'],
     };
   }
 
@@ -470,24 +476,26 @@ async function handleOverdueAnalysis(ctx: SettingsContext, language: AdvisorLang
   }
   const totalBase = Number(centsToAmount(totalBaseCents));
   const first = items[0];
+  const clientCount = new Set(items.map((row) => String(row.clientId))).size;
 
   return {
     intent: 'OVERDUE_ANALYSIS',
-    replyText: `Hay ${items.length} ${items.length === 1 ? 'préstamo en mora' : 'préstamos en mora'} por un total aproximado de ${formatMoney(totalBase, ctx.baseCurrency, language)} exigibles hoy.`,
-    spokenText: `Tienes ${items.length} ${items.length === 1 ? 'préstamo en mora' : 'préstamos en mora'} por un total de ${speakMoney(totalBase, ctx.baseCurrency, language)}. El más antiguo es ${first.firstName} ${first.lastName} con ${speakMoney(first.dueLoanAmount, first.currency, language)}.`,
+    replyText: `Hay ${clientCount} ${clientCount === 1 ? 'cliente' : 'clientes'} con ${items.length} ${items.length === 1 ? 'préstamo en mora' : 'préstamos en mora'}, por ${formatMoney(totalBase, ctx.baseCurrency, language)} aproximadamente. La lista completa aparece abajo con las cuotas vencidas y la fecha del atraso.`,
+    spokenText: `Tienes ${clientCount} ${clientCount === 1 ? 'cliente' : 'clientes'} con ${items.length} ${items.length === 1 ? 'préstamo en mora' : 'préstamos en mora'}, por ${speakMoney(totalBase, ctx.baseCurrency, language)}. El más antiguo es ${first.firstName} ${first.lastName}, con ${speakMoney(first.dueLoanAmount, first.currency, language)}. La lista completa está en la pantalla.`,
     metrics: [
+      { label: 'Clientes en mora', value: String(clientCount) },
       { label: 'Préstamos en mora', value: String(items.length) },
       { label: `Total exigible (${ctx.baseCurrency})`, value: formatMoney(totalBase, ctx.baseCurrency, language) },
     ],
-    items: items.slice(0, 6).map((row) => ({
+    items: items.map((row) => ({
       title: `${row.firstName} ${row.lastName} · #${row.loanId}`,
       subtitle: `${row.overdueCount} ${Number(row.overdueCount) === 1 ? 'cuota vencida' : 'cuotas vencidas'} desde ${formatShortDate(row.oldestDueDate, language)}`,
       amount: formatMoney(row.dueLoanAmount, row.currency, language),
       note: Number(row.lateFeesAmount) > 0 ? `Mora/atraso: ${formatMoney(row.lateFeesAmount, row.currency, language)}` : undefined,
-      action: { label: 'Cobrar', kind: 'pay', loanId: String(row.loanId), clientId: String(row.clientId) },
+      action: { label: 'Ver préstamo', kind: 'loan', loanId: String(row.loanId), clientId: String(row.clientId) },
     })),
     actions: [{ label: 'Ir a Pagos y cuotas', kind: 'page', page: 'payments' }],
-    suggestions: ['¿Qué toca cobrar hoy?', 'Resumen de cartera', 'Resumen DOP vs EUR'],
+    suggestions: ['¿Qué toca cobrar hoy?', '¿Qué vence esta semana?', 'Dime todo del préstamo de María'],
   };
 }
 
@@ -502,8 +510,7 @@ async function handleTodayCollections(ctx: SettingsContext, horizon: 'today' | '
     JOIN loans l ON l.id = i.loan_id
     JOIN clients c ON c.id = l.client_id
     WHERE l.status = 'active' AND i.status IN ('open','due','overdue') AND i.due_date <= ?
-    ORDER BY i.due_date ASC, l.id ASC
-    LIMIT 18`,
+    ORDER BY i.due_date ASC, l.id ASC`,
     [endDate],
   );
 
@@ -546,13 +553,13 @@ async function handleTodayCollections(ctx: SettingsContext, horizon: 'today' | '
 
   return {
     intent: 'TODAY_COLLECTIONS',
-    replyText: `Hay ${items.length} ${items.length === 1 ? 'cuota por cobrar' : 'cuotas por cobrar'} ${labelHorizon}, sumando ${formatMoney(totalBase, ctx.baseCurrency, language)}.`,
-    spokenText: `Tienes ${items.length} ${items.length === 1 ? 'cuota para cobrar' : 'cuotas para cobrar'} ${labelHorizon} por ${speakMoney(totalBase, ctx.baseCurrency, language)}. La primera es de ${first.firstName} ${first.lastName} por ${speakMoney(first.dueAmount, first.currency, language)}.`,
+    replyText: `Hay ${items.length} ${items.length === 1 ? 'cuota por cobrar' : 'cuotas por cobrar'} ${labelHorizon}, sumando ${formatMoney(totalBase, ctx.baseCurrency, language)}. La lista completa aparece abajo, ordenada por fecha de vencimiento.`,
+    spokenText: `Tienes ${items.length} ${items.length === 1 ? 'cuota para cobrar' : 'cuotas para cobrar'} ${labelHorizon} por ${speakMoney(totalBase, ctx.baseCurrency, language)}. La primera es de ${first.firstName}, vence el ${formatShortDate(first.dueDate, language)}, por ${speakMoney(first.dueAmount, first.currency, language)}. Los detalles están en la pantalla.`,
     metrics: [
-      { label: horizon === 'week' ? 'Cuotas (7 días + vencidas)' : 'Cuotas hasta hoy', value: String(items.length) },
+      { label: horizon === 'week' ? 'Cuotas próximas 7 días y vencidas' : 'Cuotas hasta hoy', value: String(items.length) },
       { label: `Total estimado (${ctx.baseCurrency})`, value: formatMoney(totalBase, ctx.baseCurrency, language) },
     ],
-    items: items.slice(0, 6).map((row) => ({
+    items: items.map((row) => ({
       title: `${row.firstName} ${row.lastName} · #${row.loanId}`,
       subtitle: `Cuota #${row.installmentNumber} · Vence ${formatShortDate(row.dueDate, language)}`,
       amount: formatMoney(row.dueAmount, row.currency, language),
@@ -572,7 +579,12 @@ async function handleLoanById(loanId: string, ctx: SettingsContext, language: Ad
       l.interest_rate AS monthlyRate, l.status, l.currency, l.base_currency AS baseCurrency, l.exchange_rate AS exchangeRate,
       c.id AS clientId, c.first_name AS firstName, c.last_name AS lastName,
       (SELECT DATE_FORMAT(MIN(i.due_date),'%Y-%m-%d') FROM installments i WHERE i.loan_id=l.id AND i.status NOT IN ('paid','waived')) AS nextDueDate,
-      (SELECT COALESCE(SUM(GREATEST(i.interest_accrued - i.interest_paid,0) + i.late_interest_accrued + i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS pendingAccrued
+      (SELECT COALESCE(SUM(GREATEST(i.interest_accrued - i.interest_paid,0) + i.late_interest_accrued + i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS pendingAccrued,
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id AND i.status='paid') AS paidInstallmentCount,
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id AND i.status='overdue') AS overdueCount,
+      (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.loan_id=l.id AND p.status='posted') AS totalPaid,
+      (SELECT DATE_FORMAT(MAX(p.paid_at),'%Y-%m-%d') FROM payments p WHERE p.loan_id=l.id AND p.status='posted') AS lastPaymentDate
     FROM loans l JOIN clients c ON c.id = l.client_id WHERE l.id = ? LIMIT 1`,
     [loanId],
   );
@@ -589,18 +601,26 @@ async function handleLoanById(loanId: string, ctx: SettingsContext, language: Ad
   const clientName = `${loan.firstName} ${loan.lastName}`;
   const isForeign = loan.currency !== loan.baseCurrency;
   const dueText = loan.nextDueDate ? formatShortDate(loan.nextDueDate, language) : 'Sin cuotas pendientes';
+  const statusText = loan.status === 'active' ? 'activo' : loan.status === 'paused' ? 'en pausa' : loan.status === 'paid' ? 'saldado' : 'anulado';
+  const paidCount = Number(loan.paidInstallmentCount ?? 0);
+  const totalCount = Number(loan.installmentCount ?? 0);
+  const overdueCount = Number(loan.overdueCount ?? 0);
+  const installmentText = totalCount ? `${paidCount} de ${totalCount} cuotas pagadas, ${totalCount - paidCount} pendientes` : 'Sin cuotas programadas';
+  const lateText = overdueCount ? `${overdueCount} ${overdueCount === 1 ? 'cuota en mora' : 'cuotas en mora'}` : 'sin cuotas en mora';
 
   return {
     intent: 'LOAN_BY_ID',
-    replyText: `Préstamo #${loan.id} de ${clientName}: estado ${loan.status}, saldo pendiente de ${formatMoney(loan.principalOutstanding, loan.currency, language)}${isForeign ? ` (≈ ${formatMoney(loan.basePrincipalOutstanding, loan.baseCurrency, language)})` : ''}, tasa ${Number(loan.monthlyRate)}% mensual, próximo vencimiento ${dueText}.`,
-    spokenText: `El préstamo número ${loan.id} de ${clientName} tiene un saldo de ${speakMoney(loan.principalOutstanding, loan.currency, language)} y su próximo vencimiento es ${loan.nextDueDate ? formatShortDate(loan.nextDueDate, language) : 'ya saldado'}.`,
+    replyText: `Préstamo #${loan.id} de ${clientName}: estado ${statusText}; capital original ${formatMoney(loan.principal, loan.currency, language)}; saldo de capital ${formatMoney(loan.principalOutstanding, loan.currency, language)}${isForeign ? ` (≈ ${formatMoney(loan.basePrincipalOutstanding, loan.baseCurrency, language)})` : ''}; tasa ${Number(loan.monthlyRate)}% mensual; ${installmentText}; ${lateText}; intereses y cargos pendientes ${formatMoney(loan.pendingAccrued, loan.currency, language)}; total pagado ${formatMoney(loan.totalPaid ?? 0, loan.currency, language)}; último pago ${loan.lastPaymentDate ? formatShortDate(loan.lastPaymentDate, language) : 'sin pagos registrados'}; próximo vencimiento ${dueText}. Abre “Ver préstamo” para consultar cada cuota y el historial completo de pagos.`,
+    spokenText: `El préstamo número ${loan.id} de ${clientName} está ${statusText}. El saldo de capital es ${speakMoney(loan.principalOutstanding, loan.currency, language)}. Tiene ${paidCount} de ${totalCount} cuotas pagadas y ${overdueCount} en mora. El próximo vencimiento es ${loan.nextDueDate ? formatShortDate(loan.nextDueDate, language) : 'no tiene cuotas pendientes'}. En pantalla puedes abrir el detalle completo con todas las cuotas y pagos.`,
     metrics: [
       { label: 'Saldo pendiente', value: formatMoney(loan.principalOutstanding, loan.currency, language), note: isForeign ? `≈ ${formatMoney(loan.basePrincipalOutstanding, loan.baseCurrency, language)}` : undefined },
       { label: 'Devengado pendiente', value: formatMoney(loan.pendingAccrued, loan.currency, language) },
       { label: 'Próximo vencimiento', value: dueText },
+      { label: 'Cuotas pagadas', value: `${paidCount} / ${totalCount}`, note: lateText },
+      { label: 'Total pagado', value: formatMoney(loan.totalPaid ?? 0, loan.currency, language), note: loan.lastPaymentDate ? `Último pago: ${formatShortDate(loan.lastPaymentDate, language)}` : 'Sin pagos registrados' },
     ],
     actions: [
-      { label: `Ver préstamo #${loan.id}`, kind: 'loan', loanId: String(loan.id), clientId: String(loan.clientId) },
+      { label: `Ver detalle completo #${loan.id}`, kind: 'loan', loanId: String(loan.id), clientId: String(loan.clientId) },
       ...(loan.status === 'active' ? [{ label: 'Registrar pago', kind: 'pay' as const, loanId: String(loan.id), clientId: String(loan.clientId) }] : []),
     ],
     suggestions: [`Ver préstamos de ${loan.firstName}`, '¿Qué toca cobrar hoy?'],
@@ -614,40 +634,44 @@ async function handleClientLookup(rawQuery: string, ctx: SettingsContext, langua
   }
 
   const [clientRows] = await pool.query(
-    'SELECT id, first_name AS firstName, last_name AS lastName, document_number AS documentNumber, phone, status FROM clients ORDER BY id DESC LIMIT 1000',
+    'SELECT id, first_name AS firstName, last_name AS lastName, document_number AS documentNumber, phone, status FROM clients ORDER BY id DESC',
   );
   const clients = clientRows as Array<{ id: string; firstName: string; lastName: string; documentNumber: string; phone: string; status: string }>;
 
   const scored = clients
     .map((client) => {
-      const fullNorm = normalizeQueryText(`${client.firstName} ${client.lastName} ${client.documentNumber}`);
+      const fullNorm = normalizeQueryText(`${client.firstName} ${client.lastName} ${client.documentNumber} ${client.phone}`);
       const fullPhonetic = phoneticSpanish(`${client.firstName} ${client.lastName}`);
       const clientWords = fullNorm.split(' ').filter(Boolean);
       const clientPhoneticWords = fullPhonetic.split(' ').filter(Boolean);
 
       let score = 0;
+      let matchedTerms = 0;
       for (const term of terms) {
         const termPhonetic = phoneticSpanish(term);
         if (fullNorm.includes(term)) {
           score += clientWords.includes(term) ? 10 : 7;
+          matchedTerms += 1;
         } else if (clientWords.some((w) => editDistance(w, term) <= (term.length >= 6 ? 2 : 1))) {
           score += 5;
+          matchedTerms += 1;
         } else if (clientPhoneticWords.some((w) => w.includes(termPhonetic) || editDistance(w, termPhonetic) <= 1)) {
           score += 4;
+          matchedTerms += 1;
         }
       }
-      return { client, score };
+      return { client, score, matchedTerms };
     })
-    .filter((entry) => entry.score >= terms.length * 4)
+    .filter((entry) => entry.matchedTerms >= Math.max(1, Math.ceil(terms.length * 0.5)))
     .sort((a, b) => b.score - a.score);
 
   if (!scored.length) {
     return {
       intent: 'CLIENT_LOOKUP',
-      replyText: `No encontré ningún cliente que coincida con "${terms.join(' ')}". Prueba con el nombre, apellido o número de documento.`,
-      spokenText: `No encontré ningún cliente con ese nombre. Prueba diciendo solo el primer nombre o el apellido.`,
-      actions: [{ label: 'Ir a Clientes', kind: 'page', page: 'clients', prefillQuery: terms[0] }],
-      suggestions: ['¿Quién está en mora?', '¿Qué toca cobrar hoy?', 'Resumen de cartera'],
+      replyText: `No encontré un cliente con "${terms.join(' ')}". Prueba con el nombre o apellido, di solo una parte del nombre, o busca por teléfono o documento.`,
+      spokenText: 'No encontré ese cliente. Intenta con su primer nombre, un apellido, teléfono o número de documento.',
+      actions: [{ label: 'Buscar en Clientes', kind: 'page', page: 'clients', prefillQuery: terms.join(' ') }],
+      suggestions: ['¿Quién está en mora?', '¿Qué vence esta semana?', 'Resumen de cartera'],
     };
   }
 
@@ -676,7 +700,11 @@ async function handleClientLookup(rawQuery: string, ctx: SettingsContext, langua
       l.currency, l.base_currency AS baseCurrency, l.exchange_rate AS exchangeRate, l.status, l.interest_rate AS monthlyRate,
       (SELECT DATE_FORMAT(MIN(i.due_date),'%Y-%m-%d') FROM installments i WHERE i.loan_id=l.id AND i.status NOT IN ('paid','waived')) AS nextDueDate,
       (SELECT COALESCE(SUM(GREATEST(i.interest_accrued - i.interest_paid,0) + i.late_interest_accrued + i.penalty_accrued),0) FROM installments i WHERE i.loan_id=l.id AND i.status IN ('open','due','overdue')) AS pendingAccrued,
-      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id AND i.status='overdue') AS overdueCount
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id AND i.status='overdue') AS overdueCount,
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id) AS installmentCount,
+      (SELECT COUNT(*) FROM installments i WHERE i.loan_id=l.id AND i.status='paid') AS paidInstallmentCount,
+      (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.loan_id=l.id AND p.status='posted') AS totalPaid,
+      (SELECT DATE_FORMAT(MAX(p.paid_at),'%Y-%m-%d') FROM payments p WHERE p.loan_id=l.id AND p.status='posted') AS lastPaymentDate
     FROM loans l WHERE l.client_id = ? AND l.status IN ('active','paused') ORDER BY l.id DESC`,
     [target.id],
   );
@@ -694,6 +722,10 @@ async function handleClientLookup(rawQuery: string, ctx: SettingsContext, langua
     nextDueDate: string | null;
     pendingAccrued: string;
     overdueCount: string;
+    installmentCount: string;
+    paidInstallmentCount: string;
+    totalPaid: string;
+    lastPaymentDate: string | null;
   }>;
 
   const fullName = `${target.firstName} ${target.lastName}`;
@@ -703,7 +735,11 @@ async function handleClientLookup(rawQuery: string, ctx: SettingsContext, langua
       replyText: `${fullName} no tiene préstamos activos ni en pausa actualmente.`,
       spokenText: `${fullName} no tiene préstamos activos en este momento.`,
       actions: [{ label: `Ver ficha de ${target.firstName}`, kind: 'client', clientId: String(target.id), prefillQuery: fullName }],
-      suggestions: ['¿Qué toca cobrar hoy?', 'Resumen de cartera'],
+      suggestions: [
+        `¿Cuánto debe ${fullName}?`,
+        `¿Tiene cuotas en mora ${fullName}?`,
+        `¿Cuál es el próximo vencimiento de ${fullName}?`,
+      ],
     };
   }
 
@@ -714,23 +750,27 @@ async function handleClientLookup(rawQuery: string, ctx: SettingsContext, langua
   return {
     intent: 'CLIENT_LOOKUP',
     replyText: `${fullName} tiene ${activeLoans.length} ${activeLoans.length === 1 ? 'préstamo activo' : 'préstamos activos'} con un saldo consolidado de ${formatMoney(totalBase, ctx.baseCurrency, language)}${totalOverdue > 0 ? ` (${totalOverdue} ${totalOverdue === 1 ? 'cuota vencida en mora' : 'cuotas vencidas en mora'})` : ' al día'}.`,
-    spokenText: `${fullName} tiene ${activeLoans.length} ${activeLoans.length === 1 ? 'préstamo activo' : 'préstamos activos'} por ${speakMoney(primary.principalOutstanding, primary.currency, language)}${totalOverdue > 0 ? ` y tiene ${totalOverdue} ${totalOverdue === 1 ? 'cuota en mora' : 'cuotas en mora'}` : ''}.`,
+    spokenText: `${fullName} tiene ${activeLoans.length} ${activeLoans.length === 1 ? 'préstamo activo' : 'préstamos activos'} con un saldo consolidado de ${speakMoney(totalBase, ctx.baseCurrency, language)}${totalOverdue > 0 ? ` y ${totalOverdue} ${totalOverdue === 1 ? 'cuota en mora' : 'cuotas en mora'}` : ''}. Te muestro el detalle de cada préstamo en pantalla.`,
     metrics: [
       { label: `Total pendiente (${ctx.baseCurrency})`, value: formatMoney(totalBase, ctx.baseCurrency, language) },
       { label: 'Préstamos activos', value: String(activeLoans.length), note: totalOverdue > 0 ? `${totalOverdue} en mora` : 'Sin mora' },
     ],
     items: activeLoans.map((loan) => ({
-      title: `#${loan.id} · ${loan.currency} (${Number(loan.monthlyRate)}%)`,
-      subtitle: `${loan.nextDueDate ? `Vence ${formatShortDate(loan.nextDueDate, language)}` : 'Sin vencimiento'} · Devengado ${formatMoney(loan.pendingAccrued, loan.currency, language)}`,
+      title: `Préstamo #${loan.id} · ${loan.currency} · ${Number(loan.monthlyRate)}% mensual`,
+      subtitle: `${loan.nextDueDate ? `Próximo vencimiento ${formatShortDate(loan.nextDueDate, language)}` : 'Sin vencimiento'} · ${loan.paidInstallmentCount}/${loan.installmentCount} cuotas pagadas · Devengado ${formatMoney(loan.pendingAccrued, loan.currency, language)}${loan.lastPaymentDate ? ` · Último pago ${formatShortDate(loan.lastPaymentDate, language)}` : ''}`,
       amount: formatMoney(loan.principalOutstanding, loan.currency, language),
-      note: Number(loan.overdueCount) > 0 ? `${loan.overdueCount} en mora` : loan.currency !== loan.baseCurrency ? `≈ ${formatMoney(loan.basePrincipalOutstanding, loan.baseCurrency, language)}` : undefined,
-      action: { label: 'Cobrar', kind: 'pay', loanId: String(loan.id), clientId: String(target.id) },
+      note: Number(loan.overdueCount) > 0 ? `${loan.overdueCount} cuotas en mora · pagado ${formatMoney(loan.totalPaid, loan.currency, language)}` : `Pagado ${formatMoney(loan.totalPaid, loan.currency, language)}${loan.currency !== loan.baseCurrency ? ` · ≈ ${formatMoney(loan.basePrincipalOutstanding, loan.baseCurrency, language)}` : ''}`,
+      action: { label: 'Ver detalle', kind: 'loan', loanId: String(loan.id), clientId: String(target.id) },
     })),
     actions: [
       { label: `Abrir ficha de ${target.firstName}`, kind: 'client', clientId: String(target.id), prefillQuery: fullName },
       { label: `Ver préstamo #${primary.id}`, kind: 'loan', loanId: String(primary.id), clientId: String(target.id) },
     ],
-    suggestions: ['¿Quién está en mora?', '¿Qué toca cobrar hoy?', 'Resumen DOP vs EUR'],
+    suggestions: [
+      `Dime todo del préstamo de ${fullName}`,
+      `¿Tiene cuotas en mora ${fullName}?`,
+      `¿Cuál es el próximo vencimiento de ${fullName}?`,
+    ],
   };
 }
 
