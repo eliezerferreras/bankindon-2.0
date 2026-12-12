@@ -514,26 +514,64 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch('/api/loans/:id', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor'], request, reply)] }, async (request, reply) => {
     const params=z.object({id:z.coerce.number().int().positive()}).safeParse(request.params);
-    const parsed=loanSchema.extend({product:z.literal('traditional'),reason:z.string().trim().min(5).max(500)}).safeParse(request.body);
+    const parsed=loanSchema.extend({reason:z.string().trim().min(5).max(500)}).safeParse(request.body);
     if(!params.success||!parsed.success)return reply.code(400).send({error:'Revisa las condiciones y el motivo del cambio.'});
     const data=parsed.data;
-    if(!data.installmentCount||!isCalendarDate(data.firstDueDate))return reply.code(400).send({error:'La cantidad de cuotas y la fecha no son válidas.'});
+    if(!isCalendarDate(data.firstDueDate))return reply.code(400).send({error:'La fecha no es válida.'});
     const principal=toCents(data.principal);const rate=rateToUnits(data.monthlyRate);
     if(principal<=0n||rate<=0n)return reply.code(400).send({error:'El capital y la tasa deben ser mayores que cero.'});
     const connection=await pool.getConnection();
+    let connectionReleased=false;
     try{
       await connection.beginTransaction();
       const [settingsRows]=await connection.query('SELECT timezone,currency FROM company_settings WHERE id=1 FOR UPDATE');
       const settings=(settingsRows as Array<{timezone:string;currency:CurrencyCode}>)[0];
       if(!settings){await connection.rollback();return reply.code(409).send({error:'Primero configura la empresa.'});}
       const today=businessDate(settings.timezone);
-      if(data.firstDueDate<=today){await connection.rollback();return reply.code(400).send({error:'La nueva primera fecha de vencimiento debe ser posterior a hoy.'});}
       const [loanRows]=await connection.execute('SELECT id,client_id AS clientId,product,status,principal,base_principal AS basePrincipal,currency,base_currency AS baseCurrency,exchange_rate AS exchangeRate,exchange_rate_mode AS exchangeRateMode,interest_rate AS monthlyRate,installment_count AS installmentCount,installment_frequency AS frequency,grace_days AS graceDays,first_due_date AS firstDueDate,notes FROM loans WHERE id=? FOR UPDATE',[params.data.id]);
       const loan=(loanRows as Array<{id:number;clientId:number;product:string;status:string;principal:string;basePrincipal:string;currency:CurrencyCode;baseCurrency:CurrencyCode;exchangeRate:string;exchangeRateMode:ExchangeRateMode;monthlyRate:string;installmentCount:number|null;frequency:Frequency|null;graceDays:number;firstDueDate:string|Date;notes:string|null}>)[0];
       if(!loan){await connection.rollback();return reply.code(404).send({error:'No se encontró el préstamo.'});}
-      if(loan.product!=='traditional'||loan.status!=='active'||dateOnly(loan.firstDueDate)<=today){await connection.rollback();return reply.code(409).send({error:'Solo se puede editar un préstamo tradicional activo antes del primer vencimiento.'});}
+      if(loan.status!=='active'||data.product!==loan.product){await connection.rollback();return reply.code(409).send({error:'Solo se puede editar el producto original de un préstamo activo.'});}
       const [paymentRows]=await connection.execute('SELECT COUNT(*) AS total FROM payments WHERE loan_id=?',[loan.id]);
       if(Number((paymentRows as Array<{total:number}>)[0].total)>0){await connection.rollback();return reply.code(409).send({error:'El préstamo ya tiene pagos y no admite cambios de condiciones.'});}
+      if(loan.product==='periodic_interest'||loan.product==='fixed_periodic_interest'){
+        if(principal<=toCents(String(loan.principal))){await connection.rollback();return reply.code(400).send({error:'El nuevo capital debe ser mayor que el capital actual.'});}
+        const [waiverRows]=await connection.execute('SELECT COUNT(*) AS total FROM loan_adjustments WHERE loan_id=? AND installment_id IS NOT NULL',[loan.id]);
+        if(Number((waiverRows as Array<{total:number}>)[0].total)>0){await connection.rollback();return reply.code(409).send({error:'No se puede recalcular porque existen ajustes asociados a cuotas.'});}
+        const [installmentRows]=await connection.execute('SELECT period_start FROM installments WHERE loan_id=? ORDER BY installment_number,id LIMIT 1 FOR UPDATE',[loan.id]);
+        const originalStart=(installmentRows as Array<{period_start:string|Date}>)[0]?.period_start;
+        if(!originalStart){await connection.rollback();return reply.code(409).send({error:'No se encontró la fecha de inicio original del préstamo.'});}
+        const startDate=dateOnly(originalStart);
+        const rateMicros=exchangeRateToMicros(loan.exchangeRate);
+        const exchangeMode=loan.exchangeRateMode;
+        const updatedBasePrincipal=convertLoanCentsToBaseCents(principal,rateMicros,exchangeMode);
+        const baseDifference=updatedBasePrincipal-toCents(String(loan.basePrincipal));
+        const loanDifference=principal-toCents(String(loan.principal));
+        if(baseDifference>0n){
+          const [cashRows]=await connection.query("SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0) AS available FROM cash_movements");
+          const available=toCents(String((cashRows as Array<{available:string}>)[0].available));
+          if(available<baseDifference){await connection.rollback();return reply.code(409).send({error:'La caja no tiene capital suficiente para aumentar el préstamo.'});}
+        }
+        const before={product:loan.product,principal:String(loan.principal),basePrincipal:String(loan.basePrincipal),status:loan.status,firstDueDate:dateOnly(loan.firstDueDate),startDate};
+        await connection.execute('UPDATE loans SET principal=?,base_principal=?,principal_outstanding=?,base_principal_outstanding=? WHERE id=?',[centsToAmount(principal),centsToAmount(updatedBasePrincipal),centsToAmount(principal),centsToAmount(updatedBasePrincipal),loan.id]);
+        await connection.execute('DELETE FROM installments WHERE loan_id=?',[loan.id]);
+        const interestTarget=calculateMonthlyInterest(principal,rate);
+        await connection.execute("INSERT INTO installments (loan_id,installment_number,period_start,due_date,principal_due,interest_target,interest_accrued,status) VALUES (?,1,?,?,0,?,0,'open')",[loan.id,startDate,dateOnly(loan.firstDueDate),centsToAmount(interestTarget)]);
+        if(baseDifference!==0n){
+          const amount=centsToAmount(baseDifference>0n?baseDifference:-baseDifference);
+          const originalAmount=centsToAmount(loanDifference>0n?loanDifference:-loanDifference);
+          await connection.execute("INSERT INTO cash_movements (movement_type,direction,amount,original_currency,original_amount,exchange_rate,exchange_rate_mode,capital_component,reference_type,reference_id,description,occurred_at,recorded_by) VALUES ('adjustment',?,?,?,?,?,?,?,?, 'loan',?,?,NOW(),?)",[baseDifference>0n?'out':'in',amount,loan.currency,originalAmount,loan.exchangeRate,exchangeMode,amount,loan.id,`Aumento de capital · préstamo #${loan.id}`,request.user!.id]);
+        }
+        const after={product:loan.product,principal:centsToAmount(principal),basePrincipal:centsToAmount(updatedBasePrincipal),firstDueDate:dateOnly(loan.firstDueDate),startDate,interestTarget:centsToAmount(interestTarget)};
+        await connection.execute("INSERT INTO loan_adjustments (loan_id,action,reason,before_data,after_data,created_by,approved_by) VALUES (?,'edit',?,?,?,?,?)",[loan.id,data.reason,JSON.stringify(before),JSON.stringify(after),request.user!.id,request.user!.id]);
+        await connection.execute("INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,before_data,after_data) VALUES (?,'loan.edit','loan',?,?,?,?)",[request.user!.id,loan.id,request.id,JSON.stringify(before),JSON.stringify({...after,reason:data.reason})]);
+        await connection.commit();
+        connection.release();
+        connectionReleased=true;
+        try{await runAccrualCycleForLoan(String(loan.id));}catch(error){request.log.warn({err:error,loanId:loan.id},'No se pudo recalcular inmediatamente el devengo del préstamo editado.');}
+        return {id:String(loan.id),status:'active',product:loan.product,principal:centsToAmount(principal),recalculatedFrom:startDate};
+      }
+      if(loan.product!=='traditional'||!data.installmentCount||dateOnly(loan.firstDueDate)<=today||data.firstDueDate<=today){await connection.rollback();return reply.code(409).send({error:'Los préstamos tradicionales solo se editan antes del primer vencimiento.'});}
       const [clientRows]=await connection.execute("SELECT id FROM clients WHERE id=? AND status='active' FOR UPDATE",[data.clientId]);
       if(!(clientRows as unknown[]).length){await connection.rollback();return reply.code(404).send({error:'El cliente no existe o está inactivo.'});}
       const fx = resolveLoanExchange(loan.baseCurrency ?? settings.currency, data.currency ?? loan.currency, data.exchangeRate ?? loan.exchangeRate);
@@ -555,7 +593,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       await connection.execute("INSERT INTO audit_events (actor_id,action,entity_type,entity_id,request_id,before_data,after_data) VALUES (?,'loan.edit','loan',?,?,?,?)",[request.user!.id,loan.id,request.id,JSON.stringify(before),JSON.stringify({...after,reason:data.reason})]);
       await connection.commit();
       return {id:String(loan.id),status:'active',product:'traditional',installments:schedule.length};
-    }catch(error){await connection.rollback();throw error;}finally{connection.release();}
+    }catch(error){await connection.rollback();throw error;}finally{if(!connectionReleased)connection.release();}
   });
 
   app.post('/api/loans/:id/payments/preview', { preHandler: [authenticate, async (request, reply) => authorize(['admin','supervisor','collector'], request, reply)] }, async (request,reply)=>{

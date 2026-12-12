@@ -669,10 +669,14 @@
   font: 600 13px Manrope, sans-serif;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
   transition: transform 0.15s ease, border-color 0.15s ease;
 }
 .advisor-fab svg { width: 18px; height: 18px; color: var(--accent-ink); }
 .advisor-fab:hover { transform: translateY(-2px); border-color: var(--accent-ink); }
+.advisor-fab { cursor: grab; }
+.advisor-fab.is-dragging { cursor: grabbing; transition: none; transform: none; }
 .advisor-fab.is-listening,
 .advisor-fab.is-speaking {
   border-color: var(--accent-ink);
